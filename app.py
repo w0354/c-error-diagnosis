@@ -341,10 +341,21 @@ def render_agent_status() -> None:
         return
     st.caption("智能体执行链路：编译器检查 → 历史错题记忆 → 模型诊断 → 11 段校验")
     c1, c2, c3, c4 = st.columns(4)
-    c1.metric("编译器检查", status.get("compiler_status") or "不可用")
-    c2.metric("历史记忆", status.get("memory_status") or "未读取")
+    compiler_label = {
+        "失败": "发现编译错误",
+        "通过": "通过",
+        "编译器不可用": "不可用",
+        "没有代码": "没有代码",
+        "检查超时": "检查超时",
+    }.get(status.get("compiler_status"), status.get("compiler_status") or "不可用")
+    memory_label = status.get("memory_status") or "未读取"
+    if memory_label.startswith("已读取"):
+        memory_label += "（只读）"
+    c1.metric("编译器检查", compiler_label)
+    c2.metric("历史记忆", memory_label)
     c3.metric("模型诊断", status.get("model_status") or "未执行")
     c4.metric("格式校验", "通过" if status.get("valid") else "未通过")
+    st.caption("历史记忆只读取已有错题作为参考，不保存当前代码。")
     if status.get("compiler_error"):
         st.caption("编译器补充信息：" + status["compiler_error"])
 
