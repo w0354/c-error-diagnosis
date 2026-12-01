@@ -74,6 +74,9 @@ python quality_runtime_audit.py
 或“通过”的质量状态。质量结果目前以 Git 中的审计文件为准，不修改 Supabase
 原始错题记录。
 
+公开部署使用 `packages.txt` 安装 `build-essential`，让 Streamlit Cloud
+也能提供 C 编译器检查；本地运行时优先使用系统中可用的 GCC。
+
 ## V2 界面预览
 
 公开入口暂时仍是 `app.py`。新版界面在完成验收前通过以下命令本地预览：

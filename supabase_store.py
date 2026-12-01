@@ -92,7 +92,7 @@ def _request(
         raise SupabaseError("Supabase 返回了无法识别的数据。") from exc
 
 
-def list_records() -> list[dict]:
+def list_records(timeout: int = 30) -> list[dict]:
     rows = _request(
         "GET",
         "/rest/v1/records",
@@ -101,6 +101,7 @@ def list_records() -> list[dict]:
             "owner_code": f"eq.{OWNER_CODE}",
             "order": "created_at.asc",
         },
+        timeout=timeout,
     )
     return rows if isinstance(rows, list) else []
 

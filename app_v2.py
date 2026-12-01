@@ -8,7 +8,8 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-from diagnose import DiagnosisError, api_key_configured, diagnose
+from agent import diagnose_with_agent
+from diagnose import DiagnosisError, api_key_configured
 from supabase_store import (
     SupabaseError,
     find_record,
@@ -334,6 +335,20 @@ def render_result(raw_text: str) -> tuple[dict | None, bool, list[str]]:
     return result, valid, problems
 
 
+def render_agent_status() -> None:
+    status = st.session_state.get("agent_status")
+    if not status:
+        return
+    st.caption("智能体执行链路：编译器检查 → 历史错题记忆 → 模型诊断 → 11 段校验")
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("编译器检查", status.get("compiler_status") or "不可用")
+    c2.metric("历史记忆", status.get("memory_status") or "未读取")
+    c3.metric("模型诊断", status.get("model_status") or "未执行")
+    c4.metric("格式校验", "通过" if status.get("valid") else "未通过")
+    if status.get("compiler_error"):
+        st.caption("编译器补充信息：" + status["compiler_error"])
+
+
 def render_save_form(result: dict, valid: bool) -> None:
     category = result.get("错因类别", "")
     if not valid or normalize_category(category) not in CATS:
@@ -468,8 +483,19 @@ with tab_diagnose:
             try:
                 st.session_state["api_call_count"] += 1
                 with st.spinner("DeepSeek 正在诊断，请稍候……"):
-                    result_text = diagnose(code_input, error_input, problem_input)
-                st.session_state["raw_text"] = result_text
+                    agent_result = diagnose_with_agent(
+                        code_input, error_input, problem_input
+                    )
+                st.session_state["raw_text"] = agent_result["raw_text"]
+                st.session_state["agent_status"] = {
+                    "compiler_status": agent_result["compiler"].get("status"),
+                    "compiler_error": " | ".join(
+                        agent_result["compiler"].get("errors") or []
+                    )[:500],
+                    "memory_status": agent_result["memory_status"],
+                    "model_status": "已完成",
+                    "valid": agent_result["valid"],
+                }
                 st.session_state["code_input"] = code_input
                 st.session_state["diagnosis_error"] = error_input
                 st.session_state["problem_input"] = problem_input
@@ -483,6 +509,7 @@ with tab_diagnose:
         manual_text = st.text_area("粘贴【】格式回答", key="manual_result", height=220)
         if st.button("载入并校验"):
             st.session_state["save_notice"] = ""
+            st.session_state["agent_status"] = None
             st.session_state["raw_text"] = manual_text
             st.session_state["code_input"] = code_input
             st.session_state["diagnosis_error"] = error_input
@@ -490,6 +517,7 @@ with tab_diagnose:
             st.rerun()
 
     raw_text = st.session_state["raw_text"]
+    render_agent_status()
     parsed_result, is_valid, _ = render_result(raw_text)
     if parsed_result is not None:
         render_save_form(parsed_result, is_valid)
