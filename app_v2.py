@@ -699,7 +699,7 @@ with tab_records:
 with tab_quality:
     quality_data = normalize_dataframe(load_rows(learner_code))
     runtime_audit_path = HERE / "runtime_audit.csv"
-    if runtime_audit_path.exists():
+    if learner_code == "owner" and runtime_audit_path.exists():
         st.subheader("R004–R010 运行质量审查")
         runtime_audit = pd.read_csv(runtime_audit_path, encoding="utf-8-sig")
         issue_count = (
