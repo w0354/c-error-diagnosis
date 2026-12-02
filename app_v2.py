@@ -72,9 +72,14 @@ CATEGORY_ALIASES = {
 }
 
 
+@st.cache_data(ttl=10, show_spinner=False)
+def fetch_records() -> list[dict]:
+    return list_records(timeout=8)
+
+
 def load_rows() -> pd.DataFrame:
     try:
-        rows = list_records()
+        rows = fetch_records()
         st.session_state["supabase_error"] = ""
     except SupabaseError as exc:
         st.session_state["supabase_error"] = str(exc)
@@ -416,6 +421,7 @@ def render_save_form(result: dict, valid: bool) -> None:
                         raw_response=st.session_state.get("raw_text", ""),
                     )
                     st.session_state["save_notice"] = code_id.strip()
+                    fetch_records.clear()
                     st.rerun()
             except SupabaseError as exc:
                 st.error(str(exc))
@@ -451,7 +457,7 @@ with st.sidebar:
         st.error("DeepSeek API 未配置")
     st.caption("诊断规则：v6 / 11 段 / 15 类错因 / K01–K15")
     try:
-        database_count = len(list_records())
+        database_count = len(fetch_records())
         st.success(f"Supabase 已连接 · {database_count} 条记录")
     except SupabaseError as exc:
         st.error(f"Supabase 未连接：{exc}")
@@ -636,6 +642,7 @@ with tab_records:
                     changed = mark_done(record_uuid)
                     if changed:
                         st.success("已在 Supabase 中标记为已重做。")
+                        fetch_records.clear()
                         st.rerun()
                     else:
                         st.warning("没有找到可更新的记录。")
