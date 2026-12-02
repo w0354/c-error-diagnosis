@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from compiler_tool import check_c
+from compiler_classifier import classify_compiler_errors
 from diagnose import diagnose
 from supabase_store import SupabaseError, list_records
 from validator import CATS, check, parse
@@ -39,7 +40,17 @@ def _compiler_context(result: dict) -> str:
         return "本项目编译器语法检查通过；不能据此认定满足题目要求。"
     errors = result.get("errors") or []
     detail = "\n".join(str(item) for item in errors[:8])
-    return "本项目编译器检查失败：" + (detail or result.get("stderr", "存在编译错误"))
+    suggestion = result.get("suggested_category")
+    suggestion_text = (
+        f"\n编译器规则初判（仅供参考）：{suggestion}"
+        if suggestion
+        else ""
+    )
+    return (
+        "本项目编译器检查失败："
+        + (detail or result.get("stderr", "存在编译错误"))
+        + suggestion_text
+    )
 
 
 def diagnose_with_agent(
@@ -51,6 +62,10 @@ def diagnose_with_agent(
 ) -> dict:
     """Run the diagnosis agent's tool -> memory -> model -> validation pipeline."""
     compiler = check_c(code)
+    compiler["suggestion"] = classify_compiler_errors(
+        compiler.get("errors") or []
+    )
+    compiler["suggested_category"] = compiler["suggestion"].get("category")
     memory_text = ""
     memory_count = 0
     memory_status = "未读取"
@@ -81,6 +96,7 @@ def diagnose_with_agent(
         "problems": problems,
         "parsed": parse(raw_text),
         "compiler": compiler,
+        "compiler_category": compiler["suggestion"].get("category"),
         "memory_count": memory_count,
         "memory_status": memory_status,
         "memory_text": memory_text,

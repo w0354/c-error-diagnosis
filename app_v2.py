@@ -391,6 +391,12 @@ def render_agent_status() -> None:
             unsafe_allow_html=True,
         )
     st.caption("历史记忆只读取已有错题作为参考，不保存当前代码。")
+    if status.get("compiler_category"):
+        st.caption(
+            "编译器规则初判："
+            + status["compiler_category"]
+            + "（仅作为模型诊断的参考）"
+        )
     if status.get("compiler_error"):
         st.caption("编译器补充信息：" + status["compiler_error"])
 
@@ -556,6 +562,7 @@ with tab_diagnose:
                     "compiler_error": " | ".join(
                         agent_result["compiler"].get("errors") or []
                     )[:500],
+                    "compiler_category": agent_result.get("compiler_category"),
                     "memory_status": agent_result["memory_status"],
                     "model_status": "已完成",
                     "valid": agent_result["valid"],
