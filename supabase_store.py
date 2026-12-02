@@ -92,13 +92,13 @@ def _request(
         raise SupabaseError("Supabase 返回了无法识别的数据。") from exc
 
 
-def list_records(timeout: int = 30) -> list[dict]:
+def list_records(owner_code: str = OWNER_CODE, timeout: int = 30) -> list[dict]:
     rows = _request(
         "GET",
         "/rest/v1/records",
         params={
             "select": "*",
-            "owner_code": f"eq.{OWNER_CODE}",
+            "owner_code": f"eq.{owner_code}",
             "order": "created_at.asc",
         },
         timeout=timeout,
@@ -106,13 +106,13 @@ def list_records(timeout: int = 30) -> list[dict]:
     return rows if isinstance(rows, list) else []
 
 
-def find_record(display_id: str) -> dict | None:
+def find_record(display_id: str, owner_code: str = OWNER_CODE) -> dict | None:
     rows = _request(
         "GET",
         "/rest/v1/records",
         params={
             "select": "*",
-            "owner_code": f"eq.{OWNER_CODE}",
+            "owner_code": f"eq.{owner_code}",
             "display_id": f"eq.{display_id}",
             "limit": "1",
         },
@@ -120,8 +120,8 @@ def find_record(display_id: str) -> dict | None:
     return rows[0] if isinstance(rows, list) and rows else None
 
 
-def insert_record(record: dict) -> dict:
-    record = {**record, "owner_code": OWNER_CODE}
+def insert_record(record: dict, owner_code: str = OWNER_CODE) -> dict:
+    record = {**record, "owner_code": owner_code}
     rows = _request(
         "POST",
         "/rest/v1/records",
@@ -133,10 +133,10 @@ def insert_record(record: dict) -> dict:
     return rows[0]
 
 
-def upsert_records(records: list[dict]) -> int:
+def upsert_records(records: list[dict], owner_code: str = OWNER_CODE) -> int:
     if not records:
         return 0
-    payload = [{**record, "owner_code": OWNER_CODE} for record in records]
+    payload = [{**record, "owner_code": owner_code} for record in records]
     _request(
         "POST",
         "/rest/v1/records",
@@ -148,11 +148,15 @@ def upsert_records(records: list[dict]) -> int:
     return len(payload)
 
 
-def update_redo(record_uuid: str, redo_status: str = "√ 已重做") -> int:
+def update_redo(
+    record_uuid: str,
+    redo_status: str = "√ 已重做",
+    owner_code: str = OWNER_CODE,
+) -> int:
     rows = _request(
         "PATCH",
         "/rest/v1/records",
-        params={"id": f"eq.{record_uuid}", "owner_code": f"eq.{OWNER_CODE}"},
+        params={"id": f"eq.{record_uuid}", "owner_code": f"eq.{owner_code}"},
         payload={
             "redo_status": redo_status,
             "updated_at": datetime.now(timezone.utc).isoformat(),
@@ -162,15 +166,15 @@ def update_redo(record_uuid: str, redo_status: str = "√ 已重做") -> int:
     return len(rows) if isinstance(rows, list) else 0
 
 
-def delete_record(record_uuid: str) -> int:
+def delete_record(record_uuid: str, owner_code: str = OWNER_CODE) -> int:
     rows = _request(
         "DELETE",
         "/rest/v1/records",
-        params={"id": f"eq.{record_uuid}", "owner_code": f"eq.{OWNER_CODE}"},
+        params={"id": f"eq.{record_uuid}", "owner_code": f"eq.{owner_code}"},
         prefer="return=representation",
     )
     return len(rows) if isinstance(rows, list) else 0
 
 
-def count_records() -> int:
-    return len(list_records())
+def count_records(owner_code: str = OWNER_CODE) -> int:
+    return len(list_records(owner_code=owner_code))

@@ -73,13 +73,13 @@ CATEGORY_ALIASES = {
 
 
 @st.cache_data(ttl=10, show_spinner=False)
-def fetch_records() -> list[dict]:
-    return list_records(timeout=8)
+def fetch_records(owner_code: str = "owner") -> list[dict]:
+    return list_records(owner_code=owner_code, timeout=8)
 
 
-def load_rows() -> pd.DataFrame:
+def load_rows(owner_code: str = "owner") -> pd.DataFrame:
     try:
-        rows = fetch_records()
+        rows = fetch_records(owner_code)
         st.session_state["supabase_error"] = ""
     except SupabaseError as exc:
         st.session_state["supabase_error"] = str(exc)
@@ -188,6 +188,7 @@ def save_record(
     problem: str,
     result: dict,
     raw_response: str,
+    owner_code: str = "owner",
 ) -> None:
     insert_record(
         {
@@ -209,14 +210,15 @@ def save_record(
             "correct_code": clean_code(result["正确代码"]),
             "explanation": result["逐行说明"],
             "raw_response": raw_response,
-        }
+        },
+        owner_code=owner_code,
     )
 
 
-def mark_done(record_uuid: str) -> int:
+def mark_done(record_uuid: str, owner_code: str = "owner") -> int:
     if not record_uuid:
         return 0
-    return update_redo(record_uuid)
+    return update_redo(record_uuid, owner_code=owner_code)
 
 
 def history_summary(df: pd.DataFrame) -> str:
@@ -433,7 +435,7 @@ def render_save_form(result: dict, valid: bool) -> None:
             st.error("请填写记录编号。")
         else:
             try:
-                if find_record(code_id.strip()):
+                if find_record(code_id.strip(), owner_code=learner_code):
                     st.error("这个编号已经存在，请换一个编号。")
                 else:
                     save_record(
@@ -447,6 +449,7 @@ def render_save_form(result: dict, valid: bool) -> None:
                         problem=problem,
                         result=result,
                         raw_response=st.session_state.get("raw_text", ""),
+                        owner_code=learner_code,
                     )
                     st.session_state["save_notice"] = code_id.strip()
                     fetch_records.clear()
@@ -479,13 +482,20 @@ except (TypeError, ValueError):
 
 with st.sidebar:
     st.subheader("运行状态")
+    learner_code = st.text_input(
+        "学习者代号",
+        value="owner",
+        key="learner_code",
+        help="用于区分不同学习者的数据，不是登录密码。现有记录使用 owner。",
+    ).strip() or "owner"
+    st.caption(f"当前学习者：{learner_code}（数据分组，不是密码）")
     if api_key_configured():
         st.success("DeepSeek API 已连接")
     else:
         st.error("DeepSeek API 未配置")
     st.caption("诊断规则：v6 / 11 段 / 15 类错因 / K01–K15")
     try:
-        database_count = len(fetch_records())
+        database_count = len(fetch_records(learner_code))
         st.success(f"Supabase 已连接 · {database_count} 条记录")
     except SupabaseError as exc:
         st.error(f"Supabase 未连接：{exc}")
@@ -528,8 +538,17 @@ with tab_diagnose:
             try:
                 st.session_state["api_call_count"] += 1
                 with st.spinner("DeepSeek 正在诊断，请稍候……"):
+                    history_records = None
+                    try:
+                        history_records = fetch_records(learner_code)
+                    except SupabaseError:
+                        pass
                     agent_result = diagnose_with_agent(
-                        code_input, error_input, problem_input
+                        code_input,
+                        error_input,
+                        problem_input,
+                        owner_code=learner_code,
+                        history_records=history_records,
                     )
                 st.session_state["raw_text"] = agent_result["raw_text"]
                 st.session_state["agent_status"] = {
@@ -568,7 +587,7 @@ with tab_diagnose:
         render_save_form(parsed_result, is_valid)
 
 with tab_records:
-    dataframe = normalize_dataframe(load_rows())
+    dataframe = normalize_dataframe(load_rows(learner_code))
     if st.session_state.get("supabase_error"):
         st.error(st.session_state["supabase_error"])
     st.subheader("当前档案")
@@ -667,7 +686,7 @@ with tab_records:
 
             if st.button("标记为已重做"):
                 try:
-                    changed = mark_done(record_uuid)
+                    changed = mark_done(record_uuid, owner_code=learner_code)
                     if changed:
                         st.success("已在 Supabase 中标记为已重做。")
                         fetch_records.clear()
@@ -678,7 +697,7 @@ with tab_records:
                     st.error(str(exc))
 
 with tab_quality:
-    quality_data = normalize_dataframe(load_rows())
+    quality_data = normalize_dataframe(load_rows(learner_code))
     runtime_audit_path = HERE / "runtime_audit.csv"
     if runtime_audit_path.exists():
         st.subheader("R004–R010 运行质量审查")

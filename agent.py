@@ -42,14 +42,24 @@ def _compiler_context(result: dict) -> str:
     return "本项目编译器检查失败：" + (detail or result.get("stderr", "存在编译错误"))
 
 
-def diagnose_with_agent(code: str, compiler_error: str, problem: str = "") -> dict:
+def diagnose_with_agent(
+    code: str,
+    compiler_error: str,
+    problem: str = "",
+    owner_code: str = "owner",
+    history_records: list[dict] | None = None,
+) -> dict:
     """Run the diagnosis agent's tool -> memory -> model -> validation pipeline."""
     compiler = check_c(code)
     memory_text = ""
     memory_count = 0
     memory_status = "未读取"
     try:
-        records = list_records(timeout=8)
+        records = (
+            history_records
+            if history_records is not None
+            else list_records(owner_code=owner_code, timeout=8)
+        )
         memory_text, memory_count = _history_summary(records)
         memory_status = f"已读取 {memory_count} 条"
     except SupabaseError:

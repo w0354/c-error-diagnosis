@@ -77,6 +77,9 @@ python quality_runtime_audit.py
 公开部署使用 `packages.txt` 安装 `build-essential`，让 Streamlit Cloud
 也能提供 C 编译器检查；本地运行时优先使用系统中可用的 GCC。
 
+网页左侧的“学习者代号”用于数据分组，不是登录密码。现有记录使用
+`owner`；新用户输入自己的代号后，只会读取和保存该代号下的记录。
+
 ## V2 界面预览
 
 公开入口暂时仍是 `app.py`。新版界面在完成验收前通过以下命令本地预览：
