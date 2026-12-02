@@ -80,18 +80,24 @@ RULES = [
 def classify_compiler_errors(errors: list[str]) -> dict:
     """Return a deterministic candidate category from compiler diagnostics."""
     text = "\n".join(str(error) for error in errors)
-    lower = text.lower()
     matched = []
     selected = None
-    for category, patterns in RULES:
-        hits = [pattern for pattern in patterns if pattern.lower() in lower]
-        if hits:
-            matched.append({"category": category, "patterns": hits})
-            if selected is None:
-                selected = category
+    for error in errors:
+        line = str(error).lower()
+        for category, patterns in RULES:
+            hits = [pattern for pattern in patterns if pattern.lower() in line]
+            if hits:
+                matched.append({"category": category, "patterns": hits})
+                if selected is None:
+                    selected = category
+                break
     return {
         "category": selected,
         "matched": matched,
         "has_compiler_evidence": bool(text.strip()),
-        "confidence": "低" if len(matched) > 1 else ("中" if selected else "无"),
+        "confidence": (
+            "低"
+            if len({item["category"] for item in matched}) > 1
+            else ("中" if selected else "无")
+        ),
     }
