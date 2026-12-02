@@ -755,19 +755,23 @@ with tab_quality:
         )
         st.bar_chart(real_counts)
 
-    st.subheader("自动质检")
+    st.subheader("历史批量质检（旧版快照）")
+    st.caption(
+        "这里的 32 是早期 codes/ 目录中的 32 个 .c 文件，"
+        "不是当前 Supabase 记录数，也不是 R004–R010 的审计数量。"
+    )
     quality_left, quality_right = st.columns(2)
     compile_path = HERE / "compile_check.csv"
     runtime_path = HERE / "runtime_check.csv"
     with quality_left:
         if compile_path.exists():
             compile_data = pd.read_csv(compile_path, encoding="utf-8-sig")
-            st.metric("编译检查文件", len(compile_data))
-            st.metric("编译失败", int((compile_data["结果"] == "失败").sum()))
+            st.metric("历史编译文件", len(compile_data))
+            st.metric("历史编译失败", int((compile_data["结果"] == "失败").sum()))
     with quality_right:
         if runtime_path.exists():
             runtime_data = pd.read_csv(runtime_path, encoding="utf-8-sig")
-            st.metric("运行检查文件", len(runtime_data))
+            st.metric("历史运行文件", len(runtime_data))
             st.metric(
                 "运行崩溃/超时",
                 int(runtime_data["运行"].astype(str).str.contains("崩溃|超时").sum()),
