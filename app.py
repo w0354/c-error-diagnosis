@@ -345,7 +345,6 @@ def render_agent_status() -> None:
     if not status:
         return
     st.caption("智能体执行链路：编译器检查 → 历史错题记忆 → 模型诊断 → 11 段校验")
-    c1, c2, c3, c4 = st.columns(4)
     compiler_label = {
         "失败": "发现编译错误",
         "通过": "通过",
@@ -355,11 +354,40 @@ def render_agent_status() -> None:
     }.get(status.get("compiler_status"), status.get("compiler_status") or "不可用")
     memory_label = status.get("memory_status") or "未读取"
     if memory_label.startswith("已读取"):
-        memory_label += "（只读）"
-    c1.metric("编译器检查", compiler_label)
-    c2.metric("历史记忆", memory_label)
-    c3.metric("模型诊断", status.get("model_status") or "未执行")
-    c4.metric("格式校验", "通过" if status.get("valid") else "未通过")
+        memory_label = memory_label.replace("已读取", "").strip() + "（只读）"
+    cards = st.columns(4)
+    card_values = [
+        ("编译器检查", compiler_label),
+        ("历史记忆", memory_label),
+        ("模型诊断", status.get("model_status") or "未执行"),
+        ("格式校验", "通过" if status.get("valid") else "未通过"),
+    ]
+    for column, (label, value) in zip(cards, card_values):
+        column.markdown(
+            f"""
+            <div style="
+                border: 1px solid rgba(128,128,128,.28);
+                border-radius: 10px;
+                padding: 10px 12px;
+                min-height: 76px;
+                background: rgba(128,128,128,.04);
+            ">
+                <div style="font-size: .78rem; opacity: .72; margin-bottom: 5px;">
+                    {html.escape(label)}
+                </div>
+                <div style="
+                    font-size: .9rem;
+                    line-height: 1.35;
+                    font-weight: 600;
+                    white-space: normal;
+                    overflow-wrap: anywhere;
+                ">
+                    {html.escape(str(value))}
+                </div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
     st.caption("历史记忆只读取已有错题作为参考，不保存当前代码。")
     if status.get("compiler_error"):
         st.caption("编译器补充信息：" + status["compiler_error"])
