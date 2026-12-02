@@ -53,6 +53,10 @@ def _compiler_context(result: dict) -> str:
     )
 
 
+def _base_category(value: str) -> str:
+    return str(value).split("（", 1)[0].split("(", 1)[0].strip()
+
+
 def diagnose_with_agent(
     code: str,
     compiler_error: str,
@@ -90,13 +94,27 @@ def diagnose_with_agent(
         history=memory_text,
     )
     valid, problems = check(raw_text)
+    parsed = parse(raw_text)
+    model_category = _base_category(parsed.get("错因类别", ""))
+    compiler_category = compiler["suggestion"].get("category")
+    agreement = None
+    if compiler_category and compiler_category in CATS:
+        agreement = model_category == compiler_category
+        if not agreement:
+            problems = list(problems)
+            problems.append(
+                f"编译器初判与模型类别不一致：编译器为“{compiler_category}”，"
+                f"模型为“{model_category or '未识别'}”"
+            )
+            valid = False
     return {
         "raw_text": raw_text,
         "valid": valid,
         "problems": problems,
-        "parsed": parse(raw_text),
+        "parsed": parsed,
         "compiler": compiler,
         "compiler_category": compiler["suggestion"].get("category"),
+        "category_agreement": agreement,
         "memory_count": memory_count,
         "memory_status": memory_status,
         "memory_text": memory_text,

@@ -269,6 +269,12 @@ def render_result(raw_text: str) -> tuple[dict | None, bool, list[str]]:
         return None, False, []
     result = parse_result(raw_text)
     valid, problems = check(raw_text)
+    agent_status = st.session_state.get("agent_status")
+    if agent_status and not agent_status.get("valid", True):
+        valid = False
+        for problem in agent_status.get("problems", []):
+            if problem not in problems:
+                problems.append(problem)
 
     st.subheader("诊断结果")
     col1, col2, col3 = st.columns(3)
@@ -397,6 +403,10 @@ def render_agent_status() -> None:
             + status["compiler_category"]
             + "（仅作为模型诊断的参考）"
         )
+    if status.get("category_agreement") is False:
+        st.warning("编译器初判与模型类别不一致，这条结果需要复核，不能直接保存。")
+    elif status.get("category_agreement") is True:
+        st.caption("编译器初判与模型类别一致。")
     if status.get("compiler_error"):
         st.caption("编译器补充信息：" + status["compiler_error"])
 
@@ -563,9 +573,11 @@ with tab_diagnose:
                         agent_result["compiler"].get("errors") or []
                     )[:500],
                     "compiler_category": agent_result.get("compiler_category"),
+                    "category_agreement": agent_result.get("category_agreement"),
                     "memory_status": agent_result["memory_status"],
                     "model_status": "已完成",
                     "valid": agent_result["valid"],
+                    "problems": agent_result["problems"],
                 }
                 st.session_state["code_input"] = code_input
                 st.session_state["diagnosis_error"] = error_input
