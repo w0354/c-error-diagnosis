@@ -1,0 +1,26 @@
+{
+  "R004": {
+    "category": "函数返回值与参数",
+    "knowledge": "K10"
+  },
+  "R005": {
+    "category": "类型不匹配",
+    "knowledge": "K08"
+  },
+  "R006": {
+    "category": "逻辑错误",
+    "knowledge": "K07"
+  },
+  "R007": {
+    "category": "输入输出格式",
+    "knowledge": "K05"
+  },
+  "R008": {
+    "category": "逻辑错误",
+    "knowledge": "K07"
+  },
+  "R009": {
+    "category": "变量未初始化",
+    "knowledge": "K11"
+  }
+}

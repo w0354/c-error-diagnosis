@@ -759,6 +759,56 @@ with tab_quality:
             )
         st.caption("这是 R004–R010 的开发期审计结果，不代表最终产品准确率。")
 
+    benchmark_path = HERE / "agent_benchmark.csv"
+    if learner_code == "owner" and benchmark_path.exists():
+        st.subheader("智能体固定样本评测")
+        benchmark = pd.read_csv(benchmark_path, encoding="utf-8-sig")
+        completed = benchmark[benchmark["状态"] == "完成"].copy()
+        category_correct = int(
+            (completed["模型类别"] == completed["期望类别"]).sum()
+        )
+        knowledge_correct = int(
+            (completed["模型知识点"] == completed["期望知识点"]).sum()
+        )
+        format_valid = int((completed["格式有效"] == "是").sum())
+        b1, b2, b3 = st.columns(3)
+        b1.metric(
+            "主类正确",
+            f"{category_correct}/{len(completed)}",
+        )
+        b2.metric(
+            "知识点正确",
+            f"{knowledge_correct}/{len(completed)}",
+        )
+        b3.metric(
+            "格式通过",
+            f"{format_valid}/{len(completed)}",
+        )
+        st.dataframe(
+            benchmark[
+                [
+                    "记录",
+                    "期望类别",
+                    "编译器初判",
+                    "模型类别",
+                    "模型知识点",
+                    "格式有效",
+                    "类别一致",
+                    "耗时秒",
+                ]
+            ],
+            width="stretch",
+            hide_index=True,
+        )
+        benchmark_report = HERE / "reports" / "agent_benchmark.md"
+        if benchmark_report.exists():
+            st.download_button(
+                "下载智能体评测报告",
+                benchmark_report.read_text(encoding="utf-8"),
+                file_name="agent_benchmark.md",
+            )
+        st.caption("这是 R004–R009 的开发期小样本，不代表最终产品准确率。")
+
     st.subheader("错因分布")
     left_chart, right_chart = st.columns(2)
     with left_chart:
