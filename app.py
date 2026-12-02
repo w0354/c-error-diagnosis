@@ -809,6 +809,48 @@ with tab_quality:
             )
         st.caption("这是 R004–R009 的开发期小样本，不代表最终产品准确率。")
 
+    holdout_path = HERE / "holdout_results.csv"
+    if learner_code == "owner" and holdout_path.exists():
+        st.subheader("智能体留出测试")
+        holdout = pd.read_csv(holdout_path, encoding="utf-8-sig")
+        h1, h2, h3 = st.columns(3)
+        h1.metric(
+            "留出案例主类",
+            f"{int((holdout['模型类别'] == holdout['期望类别']).sum())}/{len(holdout)}",
+        )
+        h2.metric(
+            "留出案例知识点",
+            f"{int((holdout['模型知识点'] == holdout['期望知识点']).sum())}/{len(holdout)}",
+        )
+        h3.metric(
+            "格式通过",
+            f"{int((holdout['格式有效'] == '是').sum())}/{len(holdout)}",
+        )
+        st.dataframe(
+            holdout[
+                [
+                    "案例",
+                    "名称",
+                    "期望类别",
+                    "编译器初判",
+                    "模型类别",
+                    "模型知识点",
+                    "格式有效",
+                    "耗时秒",
+                ]
+            ],
+            width="stretch",
+            hide_index=True,
+        )
+        holdout_report = HERE / "reports" / "holdout_evaluation.md"
+        if holdout_report.exists():
+            st.download_button(
+                "下载留出测试报告",
+                holdout_report.read_text(encoding="utf-8"),
+                file_name="holdout_evaluation.md",
+            )
+        st.caption("这是独立构造的小样本，不代表开放环境中的真实准确率。")
+
     st.subheader("错因分布")
     left_chart, right_chart = st.columns(2)
     with left_chart:
