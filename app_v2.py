@@ -409,6 +409,29 @@ def render_agent_status() -> None:
         st.caption("编译器初判与模型类别一致。")
     if status.get("compiler_error"):
         st.caption("编译器补充信息：" + status["compiler_error"])
+    with st.expander("查看本次智能体执行记录"):
+        st.markdown("**1. 编译器工具**")
+        st.write(f"状态：{compiler_label}")
+        if status.get("compiler_error"):
+            st.code(status["compiler_error"], language="text")
+        st.markdown("**2. 编译器规则初判**")
+        st.write(status.get("compiler_category") or "没有可用的编译器候选类别")
+        st.markdown("**3. 历史错题记忆**")
+        st.write(memory_label)
+        st.markdown("**4. DeepSeek 诊断**")
+        st.write("已完成 11 段生成")
+        st.markdown("**5. 结果校验**")
+        st.write("通过" if status.get("valid") else "未通过，需要复核")
+        if status.get("problems"):
+            for problem in status["problems"]:
+                st.write("- " + problem)
+        st.markdown("**6. 编译器与模型一致性**")
+        if status.get("category_agreement") is True:
+            st.write("一致")
+        elif status.get("category_agreement") is False:
+            st.write("不一致，已阻止直接保存")
+        else:
+            st.write("编译器没有给出候选类别")
 
 
 def render_save_form(result: dict, valid: bool) -> None:
