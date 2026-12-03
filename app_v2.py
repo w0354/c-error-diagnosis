@@ -272,16 +272,19 @@ def render_redo_verifier(record, record_uuid: str, owner_code: str) -> None:
     if not practice_code:
         return
 
-    st.markdown("#### 重做验证")
-    st.caption("系统只做编译检查和语义复核，不在服务器上执行你的代码。")
+    st.markdown("#### 同类题重做（助手新出的题）")
+    st.caption(
+        "这里提交的是上方同类题的答案，不是你原来的错题；"
+        "系统只做编译检查和语义复核，不执行代码，也不会自动改写原题重做状态。"
+    )
     with st.form(f"redo_form_{record_uuid}"):
         redo_code = st.text_area(
-            "我的重做代码",
+            "我的同类题重做代码",
             key=f"redo_code_{record_uuid}",
             height=240,
             placeholder="输入你修改后的完整 C 程序。",
         )
-        submitted = st.form_submit_button("提交重做")
+        submitted = st.form_submit_button("提交同类题重做")
 
     if submitted:
         try:
@@ -293,16 +296,14 @@ def render_redo_verifier(record, record_uuid: str, owner_code: str) -> None:
             )
             st.session_state[f"redo_review_{record_uuid}"] = result
             if result["verdict"] == "正确":
-                update_redo(record_uuid, owner_code=owner_code)
-                fetch_records.clear()
-                st.success("重做结论正确，已自动标记为已重做。")
+                st.success("同类题重做正确。")
         except DiagnosisError as exc:
             st.error(str(exc))
 
     saved = st.session_state.get(f"redo_review_{record_uuid}")
     if saved:
         st.info(
-            f"重做结论：{saved['verdict']}　"
+            f"同类题重做结论：{saved['verdict']}　"
             f"编译器：{saved['compiler'].get('status', '未知')}"
         )
         if saved.get("reason"):
