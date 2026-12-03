@@ -27,6 +27,24 @@ SYSTEM_PROMPT = """你是 C 语言重做批改助手。你只判断学生提交�
 5. 无法确认题意或缺少关键信息，判“不能确定”。
 """
 
+ORIGINAL_PROMPT = """你是 C 语言错题重做批改助手。你只判断学生修改后的代码是否修复了原来这道路题的主要错误。
+
+不要重新生成九段诊断，不要执行代码，不要编造测试结果。必须结合原题代码、题目要求、学生重做代码和正确代码判断。
+
+只输出以下四行：
+【重做结论】正确、部分正确、错误或不能确定
+【编译情况】概括编译器给出的确定性结果
+【原因】说明主要错误是否被修复；不要因为代码写法不同就判错
+【下一步建议】给出一个具体检查或修改动作
+
+判定规则：
+1. 编译失败时，不能判“正确”。
+2. 代码能编译且原题的主要错误已修复、题意得到满足，判“正确”。
+3. 只修复了一部分，判“部分正确”。
+4. 仍然保留原主要错误，判“错误”。
+5. 没有题目要求且无法确定原题意图时，判“不能确定”。
+"""
+
 
 def _extract(text: str, label: str) -> str:
     pattern = rf"【{re.escape(label)}】\s*(.*?)(?=\n?【[^】]+】|\Z)"
@@ -75,6 +93,8 @@ def review_redo(
     redo_code: str,
     correct_code: str,
     answer_text: str = "",
+    problem_text: str = "",
+    mode: str = "same_type",
 ) -> dict:
     redo_code = str(redo_code or "").strip()
     if not redo_code:
@@ -96,9 +116,18 @@ def review_redo(
             "reason": "重做代码没有通过编译。",
         }
 
-    user_content = f"""同类题代码：
+    task_label = "原题代码" if mode == "original" else "同类题代码"
+    user_content = f"""任务类型：
+{"原题重做" if mode == "original" else "同类题练习"}
+
+{task_label}：
 <<<
 {same_type_code.strip()}
+>>>
+
+题目要求：
+<<<
+{problem_text.strip() or '未提供完整题目要求'}
 >>>
 
 同类题参考答案：
@@ -106,7 +135,7 @@ def review_redo(
 {answer_text.strip() or '未提供'}
 >>>
 
-同类题正确代码：
+参考正确代码：
 <<<
 {correct_code.strip()}
 >>>
@@ -120,7 +149,10 @@ def review_redo(
 请严格按照固定四行格式复核。"""
     raw = _call_model(
         [
-            {"role": "system", "content": SYSTEM_PROMPT},
+            {
+                "role": "system",
+                "content": ORIGINAL_PROMPT if mode == "original" else SYSTEM_PROMPT,
+            },
             {"role": "user", "content": user_content},
         ]
     )

@@ -313,6 +313,56 @@ def render_redo_verifier(record, record_uuid: str, owner_code: str) -> None:
             st.write("**下一步：** " + saved["suggestion"])
 
 
+def render_original_redo(record, record_uuid: str, owner_code: str) -> None:
+    original_code = str(record.get("student_code", "")).strip()
+    correct_code = str(record.get("correct_code", "")).strip()
+    problem_text = str(record.get("problem_text", "")).strip()
+    if not original_code or not correct_code:
+        return
+
+    st.markdown("#### 原题重做（你原来错的题）")
+    st.caption(
+        "这里提交的是原题的修改版，不是助手新出的同类题；"
+        "只有原题重做通过，才会更新原题重做状态。"
+    )
+    with st.form(f"original_redo_form_{record_uuid}"):
+        redo_code = st.text_area(
+            "我的原题重做代码",
+            key=f"original_redo_code_{record_uuid}",
+            height=240,
+            placeholder="输入你修改后的完整 C 程序。",
+        )
+        submitted = st.form_submit_button("提交原题重做")
+
+    if submitted:
+        try:
+            result = review_redo(
+                same_type_code=original_code,
+                redo_code=redo_code,
+                correct_code=correct_code,
+                problem_text=problem_text,
+                mode="original",
+            )
+            st.session_state[f"original_redo_review_{record_uuid}"] = result
+            if result["verdict"] == "正确":
+                update_redo(record_uuid, owner_code=owner_code)
+                fetch_records.clear()
+                st.success("原题重做正确，已将原题标记为已重做。")
+        except DiagnosisError as exc:
+            st.error(str(exc))
+
+    saved = st.session_state.get(f"original_redo_review_{record_uuid}")
+    if saved:
+        st.info(
+            f"原题重做结论：{saved['verdict']}　"
+            f"编译器：{saved['compiler'].get('status', '未知')}"
+        )
+        if saved.get("reason"):
+            st.write("**原因：** " + saved["reason"])
+        if saved.get("suggestion"):
+            st.write("**下一步：** " + saved["suggestion"])
+
+
 def render_result(raw_text: str) -> tuple[dict | None, bool, list[str]]:
     if not raw_text.strip():
         return None, False, []
@@ -685,7 +735,7 @@ with tab_records:
     metric1, metric2, metric3, metric4 = st.columns(4)
     metric1.metric("记录总数", len(dataframe))
     metric2.metric("真实作业", int((dataframe["来源"] == "真实作业").sum()))
-    metric3.metric("待重做", int((dataframe["重做结果"] == "未重做").sum()))
+    metric3.metric("待原题重做", int((dataframe["重做结果"] == "未重做").sum()))
     metric4.metric(
         "覆盖错因",
         dataframe.loc[dataframe["它判的类别"].isin(CATS), "它判的类别"].nunique(),
@@ -710,7 +760,7 @@ with tab_records:
         ["全部"] + sorted(dataframe.loc[dataframe["它判的类别"].isin(CATS), "它判的类别"].unique()),
     )
     filtered = dataframe if category == "全部" else dataframe[dataframe["它判的类别"] == category]
-    only_pending = st.checkbox("只看未重做")
+    only_pending = st.checkbox("只看原题未重做")
     if only_pending:
         filtered = filtered[filtered["重做结果"] == "未重做"]
 
@@ -761,6 +811,7 @@ with tab_records:
             if problem_text:
                 with st.expander("题目要求与样例"):
                     st.write(problem_text)
+            render_original_redo(record, record_uuid, learner_code)
             if practice_code:
                 with st.expander("同类题"):
                     st.code(practice_code, language="c")
@@ -776,7 +827,7 @@ with tab_records:
                 with st.expander("逐行说明"):
                     st.write(explanation)
 
-            if not practice_code and st.button("手动标记为已重做"):
+            if not (student_code and correct_code) and st.button("手动标记为已重做"):
                 try:
                     changed = mark_done(record_uuid, owner_code=learner_code)
                     if changed:
