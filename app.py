@@ -311,6 +311,10 @@ def render_redo_verifier(record, record_uuid: str, owner_code: str) -> None:
             st.write("**原因：** " + saved["reason"])
         if saved.get("suggestion"):
             st.write("**下一步：** " + saved["suggestion"])
+        with st.expander("查看同类题答案（提交后）"):
+            st.write(answer_text or "无")
+        with st.expander("查看同类题正确代码（提交后）"):
+            st.code(correct_code or "无", language="c")
 
 
 def render_original_redo(record, record_uuid: str, owner_code: str) -> None:
@@ -858,10 +862,6 @@ with tab_records:
                         st.write(practice_scenario)
                     st.markdown("**同类题代码**")
                     st.code(practice_code, language="c")
-                    with st.expander("同类题答案"):
-                        st.write(practice_answer or "无")
-                    with st.expander("同类题正确代码"):
-                        st.code(practice_correct_code or "无", language="c")
                     render_redo_verifier(record, record_uuid, learner_code)
 
 with tab_quality:
