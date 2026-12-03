@@ -10,6 +10,7 @@ import streamlit as st
 
 from agent import diagnose_with_agent
 from diagnose import DiagnosisError, api_key_configured
+from redo_review import review_redo
 from supabase_store import (
     SupabaseError,
     find_record,
@@ -262,6 +263,52 @@ def quality_status(record_id: str) -> dict | None:
         "reproduced": reproduced,
         "compile": str(row.get("同类题编译") or ""),
     }
+
+
+def render_redo_verifier(record, record_uuid: str, owner_code: str) -> None:
+    practice_code = str(record.get("practice_code", "")).strip()
+    correct_code = str(record.get("practice_correct_code", "")).strip()
+    answer_text = str(record.get("practice_answer", "")).strip()
+    if not practice_code:
+        return
+
+    st.markdown("#### 重做验证")
+    st.caption("系统只做编译检查和语义复核，不在服务器上执行你的代码。")
+    with st.form(f"redo_form_{record_uuid}"):
+        redo_code = st.text_area(
+            "我的重做代码",
+            key=f"redo_code_{record_uuid}",
+            height=240,
+            placeholder="输入你修改后的完整 C 程序。",
+        )
+        submitted = st.form_submit_button("提交重做")
+
+    if submitted:
+        try:
+            result = review_redo(
+                same_type_code=practice_code,
+                redo_code=redo_code,
+                correct_code=correct_code,
+                answer_text=answer_text,
+            )
+            st.session_state[f"redo_review_{record_uuid}"] = result
+            if result["verdict"] == "正确":
+                update_redo(record_uuid, owner_code=owner_code)
+                fetch_records.clear()
+                st.success("重做结论正确，已自动标记为已重做。")
+        except DiagnosisError as exc:
+            st.error(str(exc))
+
+    saved = st.session_state.get(f"redo_review_{record_uuid}")
+    if saved:
+        st.info(
+            f"重做结论：{saved['verdict']}　"
+            f"编译器：{saved['compiler'].get('status', '未知')}"
+        )
+        if saved.get("reason"):
+            st.write("**原因：** " + saved["reason"])
+        if saved.get("suggestion"):
+            st.write("**下一步：** " + saved["suggestion"])
 
 
 def render_result(raw_text: str) -> tuple[dict | None, bool, list[str]]:
@@ -719,6 +766,7 @@ with tab_records:
                     st.write(practice_answer or "无")
                 with st.expander("同类题正确代码"):
                     st.code(practice_correct_code or "无", language="c")
+            render_redo_verifier(record, record_uuid, learner_code)
             if correct_code:
                 with st.expander("正确代码"):
                     st.code(correct_code, language="c")
@@ -726,7 +774,7 @@ with tab_records:
                 with st.expander("逐行说明"):
                     st.write(explanation)
 
-            if st.button("标记为已重做"):
+            if not practice_code and st.button("手动标记为已重做"):
                 try:
                     changed = mark_done(record_uuid, owner_code=learner_code)
                     if changed:
