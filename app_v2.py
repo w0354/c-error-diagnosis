@@ -322,7 +322,7 @@ def render_original_redo(record, record_uuid: str, owner_code: str) -> None:
     st.markdown("#### 原题重做（你原来错的题）")
     st.caption(
         "这里提交的是原题的修改版，不是助手新出的同类题；"
-        "只有原题重做通过，才会更新原题重做状态。"
+        "提交前不显示参考代码，只有原题重做通过才会更新原题重做状态。"
     )
     with st.form(f"original_redo_form_{record_uuid}"):
         redo_code = st.text_area(
@@ -360,6 +360,8 @@ def render_original_redo(record, record_uuid: str, owner_code: str) -> None:
             st.write("**原因：** " + saved["reason"])
         if saved.get("suggestion"):
             st.write("**下一步：** " + saved["suggestion"])
+        with st.expander("查看原题正确代码（提交后）"):
+            st.code(correct_code, language="c")
 
 
 def render_result(raw_text: str) -> tuple[dict | None, bool, list[str]]:
