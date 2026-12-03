@@ -15,7 +15,9 @@ from supabase_store import (
     SupabaseError,
     find_record,
     insert_record,
+    insert_redo_attempt,
     list_records,
+    list_redo_attempts,
     update_redo,
 )
 from validator import CATS, check
@@ -296,6 +298,19 @@ def render_redo_verifier(record, record_uuid: str, owner_code: str) -> None:
                 answer_text=answer_text,
             )
             st.session_state[f"redo_review_{record_uuid}"] = result
+            try:
+                insert_redo_attempt(
+                    record_uuid=record_uuid,
+                    owner_code=owner_code,
+                    mode="practice",
+                    submitted_code=redo_code,
+                    compiler_status=result["compiler"].get("status", ""),
+                    verdict=result["verdict"],
+                    reason=result.get("reason", ""),
+                    suggestion=result.get("suggestion", ""),
+                )
+            except SupabaseError:
+                st.warning("复核完成，但重做历史表尚未创建，本次结果未持久化。")
             if result["verdict"] == "正确":
                 st.success("同类题重做正确。")
         except DiagnosisError as exc:
@@ -348,6 +363,19 @@ def render_original_redo(record, record_uuid: str, owner_code: str) -> None:
                 mode="original",
             )
             st.session_state[f"original_redo_review_{record_uuid}"] = result
+            try:
+                insert_redo_attempt(
+                    record_uuid=record_uuid,
+                    owner_code=owner_code,
+                    mode="original",
+                    submitted_code=redo_code,
+                    compiler_status=result["compiler"].get("status", ""),
+                    verdict=result["verdict"],
+                    reason=result.get("reason", ""),
+                    suggestion=result.get("suggestion", ""),
+                )
+            except SupabaseError:
+                st.warning("复核完成，但重做历史表尚未创建，本次结果未持久化。")
             if result["verdict"] == "正确":
                 update_redo(record_uuid, owner_code=owner_code)
                 fetch_records.clear()
@@ -367,6 +395,28 @@ def render_original_redo(record, record_uuid: str, owner_code: str) -> None:
             st.write("**下一步：** " + saved["suggestion"])
         with st.expander("查看原题正确代码（提交后）"):
             st.code(correct_code, language="c")
+
+
+def render_redo_history(record_uuid: str, owner_code: str) -> None:
+    try:
+        attempts = list_redo_attempts(record_uuid, owner_code, limit=5)
+    except SupabaseError:
+        st.caption("历史重做记录表尚未创建，当前重做结果仍可查看。")
+        return
+    if not attempts:
+        return
+    with st.expander("历史重做记录"):
+        for attempt in attempts:
+            mode = "原题" if attempt.get("mode") == "original" else "同类题"
+            st.markdown(
+                f"**{mode}｜{attempt.get('verdict', '未知')}** "
+                f"（{attempt.get('created_at', '')}）"
+            )
+            if attempt.get("reason"):
+                st.caption(attempt["reason"])
+            if attempt.get("submitted_code"):
+                with st.expander("查看本次提交代码"):
+                    st.code(attempt["submitted_code"], language="c")
 
 
 def render_result(raw_text: str) -> tuple[dict | None, bool, list[str]]:
@@ -863,6 +913,7 @@ with tab_records:
                     st.markdown("**同类题代码**")
                     st.code(practice_code, language="c")
                     render_redo_verifier(record, record_uuid, learner_code)
+            render_redo_history(record_uuid, learner_code)
 
 with tab_quality:
     quality_data = normalize_dataframe(load_rows(learner_code))

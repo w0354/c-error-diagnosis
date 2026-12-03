@@ -178,3 +178,54 @@ def delete_record(record_uuid: str, owner_code: str = OWNER_CODE) -> int:
 
 def count_records(owner_code: str = OWNER_CODE) -> int:
     return len(list_records(owner_code=owner_code))
+
+
+def insert_redo_attempt(
+    record_uuid: str,
+    owner_code: str,
+    mode: str,
+    submitted_code: str,
+    compiler_status: str,
+    verdict: str,
+    reason: str = "",
+    suggestion: str = "",
+) -> dict:
+    rows = _request(
+        "POST",
+        "/rest/v1/redo_attempts",
+        payload=[
+            {
+                "record_uuid": record_uuid,
+                "owner_code": owner_code,
+                "mode": mode,
+                "submitted_code": submitted_code,
+                "compiler_status": compiler_status,
+                "verdict": verdict,
+                "reason": reason,
+                "suggestion": suggestion,
+            }
+        ],
+        prefer="return=representation",
+    )
+    if not isinstance(rows, list) or not rows:
+        raise SupabaseError("Supabase 没有返回已保存的重做记录。")
+    return rows[0]
+
+
+def list_redo_attempts(
+    record_uuid: str,
+    owner_code: str,
+    limit: int = 5,
+) -> list[dict]:
+    rows = _request(
+        "GET",
+        "/rest/v1/redo_attempts",
+        params={
+            "select": "*",
+            "record_uuid": f"eq.{record_uuid}",
+            "owner_code": f"eq.{owner_code}",
+            "order": "created_at.desc",
+            "limit": str(limit),
+        },
+    )
+    return rows if isinstance(rows, list) else []

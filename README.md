@@ -84,6 +84,9 @@ python quality_runtime_audit.py
 网页左侧的“学习者代号”用于数据分组，不是登录密码。现有记录使用
 `owner`；新用户输入自己的代号后，只会读取和保存该代号下的记录。
 
+重做历史使用独立的 `redo_attempts` 表。首次启用时，在 Supabase SQL Editor
+执行 `supabase_redo_schema.sql`；该表不会修改现有 `records` 错题记录。
+
 ## V2 界面预览
 
 公开入口暂时仍是 `app.py`。新版界面在完成验收前通过以下命令本地预览：
