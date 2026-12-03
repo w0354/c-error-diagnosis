@@ -785,6 +785,7 @@ with tab_records:
         practice_code = str(record.get("practice_code", "")).strip()
         practice_answer = str(record.get("practice_answer", "")).strip()
         practice_correct_code = str(record.get("practice_correct_code", "")).strip()
+        practice_scenario = str(record.get("practice_scenario", "")).strip()
         correct_code = str(record.get("correct_code", "")).strip()
         explanation = str(record.get("explanation", "")).strip()
 
@@ -802,41 +803,63 @@ with tab_records:
                     st.write(f"同类题错误复现：{qa['reproduced'] or '未验证'}")
                     if qa["problems"]:
                         st.write("问题：" + qa["problems"])
-            if student_code:
-                st.markdown("**原始代码**")
-                st.code(student_code, language="c")
-            else:
-                st.info("这条历史记录没有保存原始代码文本。")
-            if problem_text:
-                with st.expander("题目要求与样例"):
-                    st.write(problem_text)
-            render_original_redo(record, record_uuid, learner_code)
-            if practice_code:
-                with st.expander("同类题"):
-                    st.code(practice_code, language="c")
-                with st.expander("同类题答案"):
-                    st.write(practice_answer or "无")
-                with st.expander("同类题正确代码"):
-                    st.code(practice_correct_code or "无", language="c")
-            render_redo_verifier(record, record_uuid, learner_code)
-            if correct_code:
-                with st.expander("正确代码"):
-                    st.code(correct_code, language="c")
-            if explanation:
-                with st.expander("逐行说明"):
-                    st.write(explanation)
+            detail_tab, original_tab, practice_tab = st.tabs(
+                ["记录内容", "原题重做", "同类题练习"]
+            )
+            with detail_tab:
+                if student_code:
+                    st.markdown("**原始代码**")
+                    st.code(student_code, language="c")
+                else:
+                    st.info("这条历史记录没有保存原始代码文本。")
+                if problem_text:
+                    with st.expander("题目要求与样例"):
+                        st.write(problem_text)
+                if correct_code:
+                    with st.expander("正确代码"):
+                        st.code(correct_code, language="c")
+                if explanation:
+                    with st.expander("逐行说明"):
+                        st.write(explanation)
 
-            if not (student_code and correct_code) and st.button("手动标记为已重做"):
-                try:
-                    changed = mark_done(record_uuid, owner_code=learner_code)
-                    if changed:
-                        st.success("已在 Supabase 中标记为已重做。")
-                        fetch_records.clear()
-                        st.rerun()
-                    else:
-                        st.warning("没有找到可更新的记录。")
-                except SupabaseError as exc:
-                    st.error(str(exc))
+            with original_tab:
+                st.caption("重做你原来错的题。只有原题重做通过，才更新原题重做状态。")
+                if student_code:
+                    st.markdown("**原题代码**")
+                    st.code(student_code, language="c")
+                if problem_text:
+                    st.markdown("**题目要求**")
+                    st.write(problem_text)
+                if student_code and correct_code:
+                    render_original_redo(record, record_uuid, learner_code)
+                elif not (student_code and correct_code):
+                    st.info("这条历史记录缺少原题代码或正确代码，不能自动验证原题重做。")
+                    if st.button("手动标记为已重做"):
+                        try:
+                            changed = mark_done(record_uuid, owner_code=learner_code)
+                            if changed:
+                                st.success("已在 Supabase 中标记为已重做。")
+                                fetch_records.clear()
+                                st.rerun()
+                            else:
+                                st.warning("没有找到可更新的记录。")
+                        except SupabaseError as exc:
+                            st.error(str(exc))
+
+            with practice_tab:
+                if not practice_code:
+                    st.info("这条记录没有同类题练习。")
+                else:
+                    if practice_scenario:
+                        st.markdown("**题目情景**")
+                        st.write(practice_scenario)
+                    st.markdown("**同类题代码**")
+                    st.code(practice_code, language="c")
+                    with st.expander("同类题答案"):
+                        st.write(practice_answer or "无")
+                    with st.expander("同类题正确代码"):
+                        st.code(practice_correct_code or "无", language="c")
+                    render_redo_verifier(record, record_uuid, learner_code)
 
 with tab_quality:
     quality_data = normalize_dataframe(load_rows(learner_code))
