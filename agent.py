@@ -3,7 +3,7 @@ from __future__ import annotations
 from compiler_tool import check_c
 from compiler_classifier import classify_compiler_errors
 from diagnose import diagnose
-from supabase_store import SupabaseError, list_records
+from supabase_store import SupabaseError, list_records, list_recent_redo_attempts
 from validator import CATS, check, parse
 
 
@@ -31,6 +31,17 @@ def _history_summary(records: list[dict], limit: int = 5) -> tuple[str, int]:
     if knowledge_points:
         parts.append("最近知识点：" + "、".join(knowledge_points[-3:]))
     return "；".join(parts), len(recent)
+
+
+def _redo_summary(attempts: list[dict], limit: int = 5) -> tuple[str, int]:
+    if not attempts:
+        return "", 0
+    lines = []
+    for attempt in attempts[:limit]:
+        mode = "原题" if attempt.get("mode") == "original" else "同类题"
+        verdict = str(attempt.get("verdict") or "未判定")
+        lines.append(f"{mode}：{verdict}")
+    return "最近重做：" + "；".join(lines), len(lines)
 
 
 def _compiler_context(result: dict) -> str:
@@ -63,6 +74,8 @@ def diagnose_with_agent(
     problem: str = "",
     owner_code: str = "owner",
     history_records: list[dict] | None = None,
+    redo_attempts: list[dict] | None = None,
+    use_memory: bool = True,
 ) -> dict:
     """Run the diagnosis agent's tool -> memory -> model -> validation pipeline."""
     compiler = check_c(code)
@@ -72,17 +85,35 @@ def diagnose_with_agent(
     compiler["suggested_category"] = compiler["suggestion"].get("category")
     memory_text = ""
     memory_count = 0
-    memory_status = "未读取"
-    try:
-        records = (
-            history_records
-            if history_records is not None
-            else list_records(owner_code=owner_code, timeout=8)
-        )
-        memory_text, memory_count = _history_summary(records)
-        memory_status = f"已读取 {memory_count} 条"
-    except SupabaseError:
-        memory_status = "不可用"
+    memory_status = "已关闭"
+    if use_memory:
+        try:
+            records = (
+                history_records
+                if history_records is not None
+                else list_records(owner_code=owner_code, timeout=8)
+            )
+            memory_text, memory_count = _history_summary(records)
+            redo_text = ""
+            redo_count = 0
+            if redo_attempts is None:
+                try:
+                    redo_attempts = list_recent_redo_attempts(owner_code, limit=5)
+                except SupabaseError:
+                    redo_attempts = []
+            redo_text, redo_count = _redo_summary(redo_attempts)
+            if redo_text:
+                memory_text = (
+                    (memory_text + "；" if memory_text else "") + redo_text
+                )
+            memory_count += redo_count
+            memory_status = (
+                f"已读取 {memory_count} 条"
+                if memory_count
+                else "没有历史记录"
+            )
+        except SupabaseError:
+            memory_status = "不可用"
 
     combined_error = compiler_error.strip()
     compiler_note = _compiler_context(compiler)

@@ -18,6 +18,7 @@ from supabase_store import (
     insert_redo_attempt,
     list_records,
     list_redo_attempts,
+    list_recent_redo_attempts,
     update_redo,
 )
 from validator import CATS, check
@@ -719,6 +720,11 @@ with tab_diagnose:
             height=130,
             placeholder="代码能编译但结果取决于题意时填写；构造测试通常可以留空。",
         )
+        use_memory = right.checkbox(
+            "带入历史记忆",
+            value=True,
+            help="自动读取当前学习者最近的错题和重做结果，不需要手工粘贴。",
+        )
         submitted = st.form_submit_button("开始诊断", type="primary")
 
     if submitted:
@@ -731,17 +737,27 @@ with tab_diagnose:
             try:
                 st.session_state["api_call_count"] += 1
                 with st.spinner("DeepSeek 正在诊断，请稍候……"):
-                    history_records = None
-                    try:
-                        history_records = fetch_records(learner_code)
-                    except SupabaseError:
-                        pass
+                    history_records = []
+                    redo_attempts = []
+                    if use_memory:
+                        try:
+                            history_records = fetch_records(learner_code)
+                        except SupabaseError:
+                            history_records = []
+                        try:
+                            redo_attempts = list_recent_redo_attempts(
+                                learner_code, limit=5
+                            )
+                        except SupabaseError:
+                            redo_attempts = []
                     agent_result = diagnose_with_agent(
                         code_input,
                         error_input,
                         problem_input,
                         owner_code=learner_code,
                         history_records=history_records,
+                        redo_attempts=redo_attempts,
+                        use_memory=use_memory,
                     )
                 st.session_state["raw_text"] = agent_result["raw_text"]
                 st.session_state["agent_status"] = {

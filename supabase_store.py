@@ -229,3 +229,17 @@ def list_redo_attempts(
         },
     )
     return rows if isinstance(rows, list) else []
+
+
+def list_recent_redo_attempts(owner_code: str, limit: int = 5) -> list[dict]:
+    rows = _request(
+        "GET",
+        "/rest/v1/redo_attempts",
+        params={
+            "select": "*",
+            "owner_code": f"eq.{owner_code}",
+            "order": "created_at.desc",
+            "limit": str(limit),
+        },
+    )
+    return rows if isinstance(rows, list) else []
