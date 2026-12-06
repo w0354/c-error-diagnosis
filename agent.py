@@ -68,6 +68,20 @@ def _base_category(value: str) -> str:
     return str(value).split("（", 1)[0].split("(", 1)[0].strip()
 
 
+def _memory_review_hint(memory_text: str, parsed: dict, memory_count: int) -> str:
+    if not memory_text or not memory_count:
+        return ""
+    category = _base_category(parsed.get("错因类别", ""))
+    knowledge = str(parsed.get("知识点") or "").split("｜", 1)[0].strip()
+    focus = "、".join(item for item in (category, knowledge) if item)
+    focus_text = f"本次先核对：{focus}。" if focus else "本次诊断结果仍需自行核对。"
+    return (
+        "历史摘要只用于安排复习，不参与本次错因判断。"
+        + focus_text
+        + memory_text
+    )
+
+
 def diagnose_with_agent(
     code: str,
     compiler_error: str,
@@ -76,8 +90,11 @@ def diagnose_with_agent(
     history_records: list[dict] | None = None,
     redo_attempts: list[dict] | None = None,
     use_memory: bool = True,
+    memory_mode: str = "review_only",
 ) -> dict:
-    """Run the diagnosis agent's tool -> memory -> model -> validation pipeline."""
+    """Run tool -> diagnosis -> validation -> history review-hint pipeline."""
+    if memory_mode not in {"review_only", "legacy_diagnosis"}:
+        raise ValueError("memory_mode must be review_only or legacy_diagnosis")
     compiler = check_c(code)
     compiler["suggestion"] = classify_compiler_errors(
         compiler.get("errors") or []
@@ -122,7 +139,7 @@ def diagnose_with_agent(
         code,
         combined_error,
         problem=problem,
-        history=memory_text,
+        history=memory_text if memory_mode == "legacy_diagnosis" else "",
     )
     valid, problems = check(raw_text)
     parsed = parse(raw_text)
@@ -149,4 +166,8 @@ def diagnose_with_agent(
         "memory_count": memory_count,
         "memory_status": memory_status,
         "memory_text": memory_text,
+        "memory_mode": memory_mode,
+        "memory_review_hint": _memory_review_hint(
+            memory_text, parsed, memory_count
+        ),
     }

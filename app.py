@@ -508,7 +508,7 @@ def render_agent_status() -> None:
     status = st.session_state.get("agent_status")
     if not status:
         return
-    st.caption("智能体执行链路：编译器检查 → 历史错题记忆 → 模型诊断 → 11 段校验")
+    st.caption("智能体执行链路：编译器检查 → 模型诊断 → 11 段校验 → 历史复习提示")
     compiler_label = {
         "失败": "发现编译错误",
         "通过": "通过",
@@ -522,7 +522,7 @@ def render_agent_status() -> None:
     cards = st.columns(4)
     card_values = [
         ("编译器检查", compiler_label),
-        ("历史记忆", memory_label),
+        ("历史复习", memory_label),
         ("模型诊断", status.get("model_status") or "未执行"),
         ("格式校验", "通过" if status.get("valid") else "未通过"),
     ]
@@ -552,7 +552,10 @@ def render_agent_status() -> None:
             """,
             unsafe_allow_html=True,
         )
-    st.caption("历史记忆只读取已有错题作为参考，不保存当前代码。")
+    st.caption(
+        "历史摘要在诊断完成后读取，只用于安排复习，不参与本次错因判断；"
+        "也不会保存当前代码。"
+    )
     if status.get("compiler_category"):
         st.caption(
             "编译器规则初判："
@@ -572,8 +575,10 @@ def render_agent_status() -> None:
             st.code(status["compiler_error"], language="text")
         st.markdown("**2. 编译器规则初判**")
         st.write(status.get("compiler_category") or "没有可用的编译器候选类别")
-        st.markdown("**3. 历史错题记忆**")
+        st.markdown("**3. 历史复习提示（不参与诊断）**")
         st.write(memory_label)
+        if status.get("memory_review_hint"):
+            st.write(status["memory_review_hint"])
         st.markdown("**4. DeepSeek 诊断**")
         st.write("已完成 11 段生成")
         st.markdown("**5. 结果校验**")
@@ -722,9 +727,12 @@ with tab_diagnose:
             placeholder="代码能编译但结果取决于题意时填写；构造测试通常可以留空。",
         )
         use_memory = right.checkbox(
-            "带入历史记忆",
+            "自动生成历史复习提示",
             value=True,
-            help="自动读取当前学习者最近的错题和重做结果，不需要手工粘贴。",
+            help=(
+                "自动读取当前学习者最近的错题和重做结果，用于诊断后的复习提示；"
+                "不会参与本次错因判断，也不需要手工粘贴。"
+            ),
         )
         submitted = st.form_submit_button("开始诊断", type="primary")
 
@@ -769,6 +777,7 @@ with tab_diagnose:
                     "compiler_category": agent_result.get("compiler_category"),
                     "category_agreement": agent_result.get("category_agreement"),
                     "memory_status": agent_result["memory_status"],
+                    "memory_review_hint": agent_result.get("memory_review_hint", ""),
                     "model_status": "已完成",
                     "valid": agent_result["valid"],
                     "problems": agent_result["problems"],
