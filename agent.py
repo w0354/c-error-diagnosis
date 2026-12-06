@@ -4,7 +4,17 @@ from compiler_tool import check_c
 from compiler_classifier import classify_compiler_errors
 from diagnose import diagnose
 from supabase_store import SupabaseError, list_records, list_recent_redo_attempts
-from validator import CATS, check, parse
+from validator import CATS, SPECIAL_CATS, check, parse
+
+
+RUNTIME_CATEGORIES = {
+    "逻辑错误",
+    "输入输出格式",
+    "数组下标越界",
+    "循环边界",
+    "变量未初始化",
+    "整数除法与除零",
+}
 
 
 def _history_summary(records: list[dict], limit: int = 5) -> tuple[str, int]:
@@ -82,6 +92,73 @@ def _memory_review_hint(memory_text: str, parsed: dict, memory_count: int) -> st
     )
 
 
+def _compile_generated_code(parsed: dict) -> dict:
+    category = _base_category(parsed.get("错因类别", ""))
+    if category in SPECIAL_CATS:
+        return {
+            "ok": True,
+            "retryable": False,
+            "issues": [],
+            "checks": {},
+        }
+
+    checks = {}
+    issues = []
+    fields = ["正确代码", "同类题正确代码", "同类题代码"]
+    for field in fields:
+        result = check_c(parsed.get(field, ""))
+        checks[field] = {
+            "status": result.get("status"),
+            "available": bool(result.get("available")),
+            "errors": result.get("errors") or [],
+            "warnings": result.get("warnings") or [],
+        }
+        if not result.get("available"):
+            issues.append(f"{field}无法检查：编译器不可用")
+
+    for field in ("正确代码", "同类题正确代码"):
+        result = checks[field]
+        if result["available"] and result["status"] != "通过":
+            issues.append(f"{field}编译失败")
+
+    practice = checks["同类题代码"]
+    if (
+        category in RUNTIME_CATEGORIES
+        and practice["available"]
+        and practice["status"] != "通过"
+    ):
+        issues.append("同类题属于逻辑/运行类错误，但同类题代码无法编译")
+
+    return {
+        "ok": not issues,
+        "retryable": any(item["available"] for item in checks.values()),
+        "issues": issues,
+        "checks": checks,
+    }
+
+
+def _repair_context(
+    raw_text: str,
+    problems: list[str],
+    code_quality: dict,
+) -> str:
+    feedback = [f"{number}. {problem}" for number, problem in enumerate(problems, 1)]
+    next_number = len(feedback) + 1
+    for field, result in code_quality.get("checks", {}).items():
+        if result.get("status") == "通过":
+            continue
+        errors = " | ".join(result.get("errors") or [])
+        feedback.append(
+            f"{next_number}. {field}未通过编译：{errors or result.get('status')}"
+        )
+        next_number += 1
+    return (
+        "\n".join(feedback)
+        + "\n\n上一次完整回答如下：\n"
+        + raw_text[:14000]
+    )
+
+
 def diagnose_with_agent(
     code: str,
     compiler_error: str,
@@ -91,10 +168,13 @@ def diagnose_with_agent(
     redo_attempts: list[dict] | None = None,
     use_memory: bool = True,
     memory_mode: str = "review_only",
+    max_attempts: int = 3,
 ) -> dict:
-    """Run tool -> diagnosis -> validation -> history review-hint pipeline."""
+    """Generate one complete answer, repairing intermediate failures internally."""
     if memory_mode not in {"review_only", "legacy_diagnosis"}:
         raise ValueError("memory_mode must be review_only or legacy_diagnosis")
+    if max_attempts < 1 or max_attempts > 5:
+        raise ValueError("max_attempts must be between 1 and 5")
     compiler = check_c(code)
     compiler["suggestion"] = classify_compiler_errors(
         compiler.get("errors") or []
@@ -135,26 +215,59 @@ def diagnose_with_agent(
     combined_error = compiler_error.strip()
     compiler_note = _compiler_context(compiler)
     combined_error = (combined_error + "\n\n" + compiler_note).strip()
-    raw_text = diagnose(
-        code,
-        combined_error,
-        problem=problem,
-        history=memory_text if memory_mode == "legacy_diagnosis" else "",
-    )
-    valid, problems = check(raw_text)
-    parsed = parse(raw_text)
-    model_category = _base_category(parsed.get("错因类别", ""))
     compiler_category = compiler["suggestion"].get("category")
+    repair_context = ""
+    attempt_log = []
+    raw_text = ""
+    parsed = {}
+    problems = []
     agreement = None
-    if compiler_category and compiler_category in CATS:
-        agreement = model_category == compiler_category
-        if not agreement:
-            problems = list(problems)
-            problems.append(
-                f"编译器初判与模型类别不一致：编译器为“{compiler_category}”，"
-                f"模型为“{model_category or '未识别'}”"
-            )
-            valid = False
+    code_quality = {
+        "ok": False,
+        "retryable": True,
+        "issues": ["尚未执行代码质检"],
+        "checks": {},
+    }
+    valid = False
+    attempts_used = 0
+    for attempt in range(1, max_attempts + 1):
+        attempts_used = attempt
+        raw_text = diagnose(
+            code,
+            combined_error,
+            problem=problem,
+            history=memory_text if memory_mode == "legacy_diagnosis" else "",
+            repair_context=repair_context,
+        )
+        format_valid, problems = check(raw_text)
+        parsed = parse(raw_text)
+        model_category = _base_category(parsed.get("错因类别", ""))
+        agreement = None
+        if compiler_category and compiler_category in CATS:
+            agreement = model_category == compiler_category
+            if not agreement:
+                problems = list(problems)
+                problems.append(
+                    f"编译器初判与模型类别不一致：编译器为“{compiler_category}”，"
+                    f"模型为“{model_category or '未识别'}”"
+                )
+                format_valid = False
+
+        code_quality = _compile_generated_code(parsed)
+        valid = format_valid and code_quality["ok"]
+        attempt_log.append(
+            {
+                "attempt": attempt,
+                "format_valid": format_valid,
+                "code_quality_ok": code_quality["ok"],
+                "problems": list(problems),
+                "code_quality_issues": list(code_quality["issues"]),
+            }
+        )
+        if valid or not code_quality.get("retryable", True):
+            break
+        repair_context = _repair_context(raw_text, problems, code_quality)
+
     return {
         "raw_text": raw_text,
         "valid": valid,
@@ -167,6 +280,9 @@ def diagnose_with_agent(
         "memory_status": memory_status,
         "memory_text": memory_text,
         "memory_mode": memory_mode,
+        "attempts": attempts_used,
+        "attempt_log": attempt_log,
+        "code_quality": code_quality,
         "memory_review_hint": _memory_review_hint(
             memory_text, parsed, memory_count
         ),

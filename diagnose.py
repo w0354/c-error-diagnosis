@@ -80,6 +80,7 @@ def _build_messages(
     compiler_error: str,
     problem: str,
     history: str,
+    repair_context: str,
 ) -> list[dict[str, str]]:
     code_lines = code.splitlines()
     line_width = max(2, len(str(len(code_lines))))
@@ -121,6 +122,17 @@ def _build_messages(
                 "历史摘要只用于复习提示，不得覆盖本次代码和报错中的事实。",
             ]
         )
+    if repair_context.strip():
+        user_parts.extend(
+            [
+                "",
+                "<<<自动校验未通过，需要修复的内容开始>>>",
+                repair_context.strip(),
+                "<<<自动校验未通过，需要修复的内容结束>>>",
+                "请修复上述全部问题，重新输出完整的 11 段答案。",
+                "不要只输出修改部分，不要解释修复过程，不要遗漏任何一段。",
+            ]
+        )
 
     return [
         {"role": "system", "content": _read_prompt()},
@@ -150,12 +162,14 @@ def diagnose(
     compiler_error: str,
     problem: str = "",
     history: str = "",
+    repair_context: str = "",
     timeout: int = 180,
 ) -> str:
     code = code.strip()
     compiler_error = compiler_error.strip()
     problem = problem.strip()
     history = history.strip()
+    repair_context = repair_context.strip()
 
     if not code:
         raise DiagnosisError("请先输入出错的 C 代码。")
@@ -167,12 +181,20 @@ def diagnose(
         raise DiagnosisError("题目要求和样例太长，请控制在 8000 个字符以内。")
     if len(history) > 4000:
         raise DiagnosisError("历史摘要太长，请控制在 4000 个字符以内。")
+    if len(repair_context) > 16000:
+        raise DiagnosisError("自动修复上下文太长。")
 
     settings = load_settings()
     endpoint = settings["DEEPSEEK_BASE_URL"].rstrip("/") + "/chat/completions"
     body = {
         "model": settings["DEEPSEEK_MODEL"],
-        "messages": _build_messages(code, compiler_error, problem, history),
+        "messages": _build_messages(
+            code,
+            compiler_error,
+            problem,
+            history,
+            repair_context,
+        ),
         "temperature": 0.1,
         "max_tokens": 3500,
         "stream": False,

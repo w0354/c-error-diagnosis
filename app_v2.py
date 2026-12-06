@@ -507,7 +507,9 @@ def render_agent_status() -> None:
     status = st.session_state.get("agent_status")
     if not status:
         return
-    st.caption("智能体执行链路：编译器检查 → 模型诊断 → 11 段校验 → 历史复习提示")
+    st.caption(
+        "智能体执行链路：编译器检查 → 完整诊断 → 代码编译质检 → 历史复习提示"
+    )
     compiler_label = {
         "失败": "发现编译错误",
         "通过": "通过",
@@ -523,7 +525,7 @@ def render_agent_status() -> None:
         ("编译器检查", compiler_label),
         ("历史复习", memory_label),
         ("模型诊断", status.get("model_status") or "未执行"),
-        ("格式校验", "通过" if status.get("valid") else "未通过"),
+        ("完整校验", "通过" if status.get("valid") else "未通过"),
     ]
     for column, (label, value) in zip(cards, card_values):
         column.markdown(
@@ -580,12 +582,17 @@ def render_agent_status() -> None:
             st.write(status["memory_review_hint"])
         st.markdown("**4. DeepSeek 诊断**")
         st.write("已完成 11 段生成")
-        st.markdown("**5. 结果校验**")
+        st.markdown("**5. 格式与类别校验**")
         st.write("通过" if status.get("valid") else "未通过，需要复核")
         if status.get("problems"):
             for problem in status["problems"]:
                 st.write("- " + problem)
-        st.markdown("**6. 编译器与模型一致性**")
+        st.markdown("**6. 生成代码编译质检**")
+        st.write("通过" if status.get("code_quality_ok") else "未通过")
+        if status.get("code_quality_issues"):
+            for issue in status["code_quality_issues"]:
+                st.write("- " + issue)
+        st.markdown("**7. 编译器与模型一致性**")
         if status.get("category_agreement") is True:
             st.write("一致")
         elif status.get("category_agreement") is False:
@@ -601,7 +608,10 @@ def render_save_form(result: dict, valid: bool) -> None:
         return
 
     st.subheader("保存错题")
-    st.caption("格式校验会自动完成；AI 生成代码的编译质量由项目维护者抽样复核，不要求使用者自行判断。")
+    st.caption(
+        "页面已自动完成格式校验、类别校验和生成代码编译质检；"
+        "使用者无需手工检查。"
+    )
     knowledge = result.get("知识点", "")
     automatic_chapter = CHAPTER.get(knowledge[:3], "第3章")
     with st.form("save_diagnosis_record"):
@@ -674,6 +684,7 @@ st.session_state.setdefault("api_call_count", 0)
 st.session_state.setdefault("code_input", "")
 st.session_state.setdefault("problem_input", "")
 st.session_state.setdefault("save_notice", "")
+st.session_state.setdefault("generation_notice", "")
 try:
     max_calls = max(0, int(st.secrets.get("MAX_API_CALLS_PER_SESSION", 100)))
 except (TypeError, ValueError):
@@ -705,6 +716,8 @@ with st.sidebar:
 tab_diagnose, tab_records, tab_quality = st.tabs(["一键诊断", "错题库与复习", "项目质量"])
 
 with tab_diagnose:
+    if st.session_state.get("generation_notice"):
+        st.warning(st.session_state["generation_notice"])
     with st.form("diagnosis_form"):
         left, right = st.columns(2)
         code_input = left.text_area(
@@ -737,6 +750,7 @@ with tab_diagnose:
 
     if submitted:
         st.session_state["save_notice"] = ""
+        st.session_state["generation_notice"] = ""
         if not code_input.strip():
             st.error("请先输入出错的 C 代码。")
         elif max_calls > 0 and st.session_state["api_call_count"] >= max_calls:
@@ -744,7 +758,11 @@ with tab_diagnose:
         else:
             try:
                 st.session_state["api_call_count"] += 1
-                with st.spinner("DeepSeek 正在诊断，请稍候……"):
+                st.session_state["raw_text"] = ""
+                st.session_state["agent_status"] = None
+                with st.spinner(
+                    "正在生成完整诊断并检查生成代码，请稍候……"
+                ):
                     history_records = []
                     redo_attempts = []
                     if use_memory:
@@ -766,24 +784,39 @@ with tab_diagnose:
                         history_records=history_records,
                         redo_attempts=redo_attempts,
                         use_memory=use_memory,
+                        max_attempts=3,
                     )
-                st.session_state["raw_text"] = agent_result["raw_text"]
-                st.session_state["agent_status"] = {
-                    "compiler_status": agent_result["compiler"].get("status"),
-                    "compiler_error": " | ".join(
-                        agent_result["compiler"].get("errors") or []
-                    )[:500],
-                    "compiler_category": agent_result.get("compiler_category"),
-                    "category_agreement": agent_result.get("category_agreement"),
-                    "memory_status": agent_result["memory_status"],
-                    "memory_review_hint": agent_result.get("memory_review_hint", ""),
-                    "model_status": "已完成",
-                    "valid": agent_result["valid"],
-                    "problems": agent_result["problems"],
-                }
                 st.session_state["code_input"] = code_input
                 st.session_state["diagnosis_error"] = error_input
                 st.session_state["problem_input"] = problem_input
+                if agent_result["valid"]:
+                    st.session_state["raw_text"] = agent_result["raw_text"]
+                    code_quality = agent_result.get("code_quality") or {}
+                    st.session_state["agent_status"] = {
+                        "compiler_status": agent_result["compiler"].get("status"),
+                        "compiler_error": " | ".join(
+                            agent_result["compiler"].get("errors") or []
+                        )[:500],
+                        "compiler_category": agent_result.get("compiler_category"),
+                        "category_agreement": agent_result.get(
+                            "category_agreement"
+                        ),
+                        "memory_status": agent_result["memory_status"],
+                        "memory_review_hint": agent_result.get(
+                            "memory_review_hint", ""
+                        ),
+                        "model_status": "已完成",
+                        "attempts": agent_result.get("attempts", 1),
+                        "valid": True,
+                        "problems": [],
+                        "code_quality_ok": bool(code_quality.get("ok")),
+                        "code_quality_issues": code_quality.get("issues") or [],
+                    }
+                else:
+                    st.session_state["generation_notice"] = (
+                        "本次没有生成出可用的完整诊断。系统已自动尝试修复，"
+                        "但没有展示半成品；你的原始代码仍然保留，请稍后重新诊断。"
+                    )
                 st.rerun()
             except DiagnosisError as exc:
                 st.error(str(exc))
