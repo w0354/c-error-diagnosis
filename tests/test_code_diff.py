@@ -43,6 +43,15 @@ class CodeDiffTests(unittest.TestCase):
         self.assertIn("background:rgba(34,197,94,.11);", panel)
         self.assertIn("background:rgba(239,68,68,.11);", panel)
         self.assertIn("printf(&quot;x&quot;);", panel)
+        self.assertIn("max-height:360px;overflow-y:auto;", panel)
+
+        printable = build_comparison_html(
+            rows,
+            diff_counts(rows),
+            scrollable=False,
+        )
+        self.assertIn("overflow:visible;", printable)
+        self.assertNotIn("max-height:360px", printable)
 
 
 if __name__ == "__main__":

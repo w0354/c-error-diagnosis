@@ -11,6 +11,8 @@ import streamlit as st
 from agent import diagnose_with_agent, regenerate_practice_sections
 from code_diff import render_code_comparison
 from diagnose import DiagnosisError, api_key_configured
+from learning_sheet import build_learning_sheet
+from record_search import filter_records_by_query
 from redo_review import review_redo
 from supabase_store import (
     SupabaseError,
@@ -269,6 +271,27 @@ def quality_status(record_id: str) -> dict | None:
     }
 
 
+def render_submitted_comparison(
+    submitted_code: str,
+    correct_code: str,
+    *,
+    show_full_code: bool = True,
+) -> None:
+    st.markdown("#### 我的提交与正确代码对照")
+    render_code_comparison(
+        submitted_code,
+        correct_code,
+        left_label="我的提交",
+        right_label="正确代码",
+        title="重做代码对照",
+        subtitle="左侧是本次提交，右侧是正确代码",
+        identical_message="本次提交与正确代码完全一致，没有剩余差异。",
+    )
+    if show_full_code:
+        st.markdown("**完整正确代码**")
+        st.code(correct_code or "无", language="c")
+
+
 def render_redo_verifier(record, record_uuid: str, owner_code: str) -> None:
     practice_code = str(record.get("practice_code", "")).strip()
     correct_code = str(record.get("practice_correct_code", "")).strip()
@@ -299,6 +322,7 @@ def render_redo_verifier(record, record_uuid: str, owner_code: str) -> None:
                 correct_code=correct_code,
                 answer_text=answer_text,
             )
+            result["submitted_code"] = redo_code.strip()
             st.session_state[f"redo_review_{record_uuid}"] = result
             try:
                 insert_redo_attempt(
@@ -330,8 +354,12 @@ def render_redo_verifier(record, record_uuid: str, owner_code: str) -> None:
             st.write("**下一步：** " + saved["suggestion"])
         with st.expander("查看同类题答案（提交后）"):
             st.write(answer_text or "无")
-        with st.expander("查看同类题正确代码（提交后）"):
-            st.code(correct_code or "无", language="c")
+        submitted_code = str(saved.get("submitted_code") or "").strip()
+        if submitted_code and correct_code:
+            render_submitted_comparison(submitted_code, correct_code)
+        else:
+            with st.expander("查看同类题正确代码（提交后）"):
+                st.code(correct_code or "无", language="c")
 
 
 def render_original_redo(record, record_uuid: str, owner_code: str) -> None:
@@ -364,6 +392,7 @@ def render_original_redo(record, record_uuid: str, owner_code: str) -> None:
                 problem_text=problem_text,
                 mode="original",
             )
+            result["submitted_code"] = redo_code.strip()
             st.session_state[f"original_redo_review_{record_uuid}"] = result
             try:
                 insert_redo_attempt(
@@ -395,11 +424,15 @@ def render_original_redo(record, record_uuid: str, owner_code: str) -> None:
             st.write("**原因：** " + saved["reason"])
         if saved.get("suggestion"):
             st.write("**下一步：** " + saved["suggestion"])
-        with st.expander("查看原题正确代码（提交后）"):
-            st.code(correct_code, language="c")
+        submitted_code = str(saved.get("submitted_code") or "").strip()
+        if submitted_code and correct_code:
+            render_submitted_comparison(submitted_code, correct_code)
+        else:
+            with st.expander("查看原题正确代码（提交后）"):
+                st.code(correct_code, language="c")
 
 
-def render_redo_history(record_uuid: str, owner_code: str) -> None:
+def render_redo_history(record_uuid: str, owner_code: str, record) -> None:
     try:
         attempts = list_redo_attempts(record_uuid, owner_code, limit=5)
     except SupabaseError:
@@ -410,6 +443,14 @@ def render_redo_history(record_uuid: str, owner_code: str) -> None:
     with st.expander("历史重做记录"):
         for attempt in attempts:
             mode = "原题" if attempt.get("mode") == "original" else "同类题"
+            correct_code = str(
+                record.get(
+                    "correct_code"
+                    if attempt.get("mode") == "original"
+                    else "practice_correct_code",
+                    "",
+                )
+            ).strip()
             st.markdown(
                 f"**{mode}｜{attempt.get('verdict', '未知')}** "
                 f"（{attempt.get('created_at', '')}）"
@@ -417,7 +458,14 @@ def render_redo_history(record_uuid: str, owner_code: str) -> None:
             if attempt.get("reason"):
                 st.caption(attempt["reason"])
             if attempt.get("submitted_code"):
-                with st.expander("查看本次提交代码"):
+                if correct_code:
+                    render_submitted_comparison(
+                        attempt["submitted_code"],
+                        correct_code,
+                        show_full_code=False,
+                    )
+                else:
+                    st.markdown("**本次提交代码**")
                     st.code(attempt["submitted_code"], language="c")
 
 
@@ -484,7 +532,7 @@ def render_result(raw_text: str) -> tuple[dict | None, bool, list[str]]:
         st.markdown("### 复习方向")
         st.write(result["复习方向"])
 
-    tabs = st.tabs(["同类题", "正确代码", "代码对照", "逐行说明"])
+    tabs = st.tabs(["同类题", "正确代码与对照", "逐行说明"])
     with tabs[0]:
         st.markdown("**题目情景**")
         st.write(result["同类题情景"])
@@ -535,13 +583,13 @@ def render_result(raw_text: str) -> tuple[dict | None, bool, list[str]]:
                 except DiagnosisError as exc:
                     st.error(str(exc))
     with tabs[1]:
-        st.code(result["正确代码"], language="c")
-    with tabs[2]:
         render_code_comparison(
             st.session_state.get("code_input", ""),
             result["正确代码"],
         )
-    with tabs[3]:
+        st.markdown("**完整正确代码**")
+        st.code(result["正确代码"], language="c")
+    with tabs[2]:
         st.write(result["逐行说明"])
 
     with st.expander("查看原始 11 段回答"):
@@ -918,6 +966,10 @@ with tab_records:
             hide_index=True,
         )
 
+    search_query = st.text_input(
+        "搜索错题",
+        placeholder="输入编号、代码、报错、类别或知识点",
+    )
     category = st.selectbox(
         "按类别筛选",
         ["全部"] + sorted(dataframe.loc[dataframe["它判的类别"].isin(CATS), "它判的类别"].unique()),
@@ -926,6 +978,7 @@ with tab_records:
     only_pending = st.checkbox("只看原题未重做")
     if only_pending:
         filtered = filtered[filtered["重做结果"] == "未重做"]
+    filtered = filter_records_by_query(filtered, search_query)
 
     st.dataframe(
         filtered[["显示编号", "日期", "它判的类别", "知识点", "重做结果", "来源"]],
@@ -956,6 +1009,16 @@ with tab_records:
         with st.container(border=True):
             st.subheader(record_label(selected_index))
             st.caption(f"记录编号：{display_id}")
+            safe_file_id = re.sub(
+                r"[^\w\u4e00-\u9fff-]+", "_", display_id
+            ).strip("_") or "record"
+            st.download_button(
+                "导出学习单（HTML）",
+                data=build_learning_sheet(record),
+                file_name=f"C语言错题学习单_{safe_file_id}.html",
+                mime="text/html",
+                key=f"download_learning_sheet_{record_uuid or selected_index}",
+            )
             qa = quality_status(display_id)
             if qa:
                 if qa["status"].startswith("通过"):
@@ -1020,7 +1083,7 @@ with tab_records:
                     st.markdown("**同类题代码**")
                     st.code(practice_code, language="c")
                     render_redo_verifier(record, record_uuid, learner_code)
-            render_redo_history(record_uuid, learner_code)
+            render_redo_history(record_uuid, learner_code, record)
 
 with tab_quality:
     quality_data = normalize_dataframe(load_rows(learner_code))

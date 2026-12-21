@@ -141,17 +141,34 @@ def _badge(text: str, *, background: str, color: str) -> str:
     )
 
 
-def build_comparison_html(rows: list[dict], counts: dict[str, int]) -> str:
+def build_comparison_html(
+    rows: list[dict],
+    counts: dict[str, int],
+    *,
+    scrollable: bool = True,
+    left_label: str = "原代码",
+    right_label: str = "正确代码",
+    title: str = "代码修改对照",
+    subtitle: str = "左侧是被修改的原代码，右侧是修复后的正确代码",
+) -> str:
     """Build one compact HTML card with aligned original/corrected columns."""
+    body_style = (
+        "max-height:360px;"
+        "overflow-y:auto;"
+        "overflow-x:hidden;"
+        "scrollbar-width:thin;"
+        if scrollable
+        else "overflow:visible;"
+    )
     header_badges = "".join(
         [
             _badge(
-                f"原代码 -{counts['old']} 行",
+                f"{left_label} -{counts['old']} 行",
                 background="rgba(239,68,68,.13)",
                 color="#ef4444",
             ),
             _badge(
-                f"正确代码 +{counts['new']} 行",
+                f"{right_label} +{counts['new']} 行",
                 background="rgba(34,197,94,.14)",
                 color="#22c55e",
             ),
@@ -199,10 +216,10 @@ def build_comparison_html(rows: list[dict], counts: dict[str, int]) -> str:
         "font-family:inherit;"
         '">'
         '<div style="display:flex;flex-direction:column;gap:2px;">'
-        '<span style="font-family:system-ui,sans-serif;font-size:.96rem;'
-        'font-weight:700;">代码修改对照</span>'
+        f'<span style="font-family:system-ui,sans-serif;font-size:.96rem;'
+        f'font-weight:700;">{html.escape(title)}</span>'
         '<span style="font-family:system-ui,sans-serif;font-size:.76rem;'
-        'opacity:.65;">左侧是被修改的原代码，右侧是修复后的正确代码</span>'
+        f'opacity:.65;">{html.escape(subtitle)}</span>'
         "</div>"
         '<div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;'
         'font-family:system-ui,sans-serif;">'
@@ -215,25 +232,47 @@ def build_comparison_html(rows: list[dict], counts: dict[str, int]) -> str:
         "border-bottom:1px solid rgba(128,128,128,.18);"
         "font-family:system-ui,sans-serif;font-size:.78rem;font-weight:700;"
         '">'
-        '<div style="padding:8px 14px;">原代码</div>'
+        f'<div style="padding:8px 14px;">{html.escape(left_label)}</div>'
         '<div style="padding:8px 14px;'
-        'border-left:1px solid rgba(128,128,128,.22);">正确代码</div>'
+        'border-left:1px solid rgba(128,128,128,.22);">'
+        f"{html.escape(right_label)}</div>"
         "</div>"
-        '<div style="max-height:540px;overflow-y:auto;overflow-x:hidden;">'
+        f'<div style="{body_style}">'
         + "".join(body_rows)
         + "</div>"
         "</div>"
     )
 
 
-def render_code_comparison(original: str, corrected: str) -> None:
+def render_code_comparison(
+    original: str,
+    corrected: str,
+    *,
+    left_label: str = "原代码",
+    right_label: str = "正确代码",
+    title: str = "代码修改对照",
+    subtitle: str = "左侧是被修改的原代码，右侧是修复后的正确代码",
+    identical_message: str = "",
+) -> None:
     rows = build_diff_rows(original or "", corrected or "")
     counts = diff_counts(rows)
     if not original.strip():
         st.info("缺少完整原代码，暂时无法生成代码对照。")
         return
     if counts["changed"] == 0:
-        st.info("原代码与正确代码一致，没有检测到代码行变化。")
+        if identical_message:
+            st.success(identical_message)
+        else:
+            st.info("原代码与正确代码一致，没有检测到代码行变化。")
         return
 
-    st.html(build_comparison_html(rows, counts))
+    st.html(
+        build_comparison_html(
+            rows,
+            counts,
+            left_label=left_label,
+            right_label=right_label,
+            title=title,
+            subtitle=subtitle,
+        )
+    )

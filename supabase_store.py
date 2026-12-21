@@ -81,7 +81,7 @@ def _request(
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", errors="replace")[:600]
         raise SupabaseError(f"Supabase 请求失败（HTTP {exc.code}）：{detail}") from exc
-    except (urllib.error.URLError, TimeoutError) as exc:
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
         raise SupabaseError("无法连接 Supabase，请检查网络后重试。") from exc
 
     if not body:
