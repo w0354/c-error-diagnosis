@@ -8,7 +8,8 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-from agent import diagnose_with_agent
+from agent import diagnose_with_agent, regenerate_practice_sections
+from code_diff import render_code_comparison
 from diagnose import DiagnosisError, api_key_configured
 from redo_review import review_redo
 from supabase_store import (
@@ -482,7 +483,7 @@ def render_result(raw_text: str) -> tuple[dict | None, bool, list[str]]:
         st.markdown("### 复习方向")
         st.write(result["复习方向"])
 
-    tabs = st.tabs(["同类题", "正确代码", "逐行说明"])
+    tabs = st.tabs(["同类题", "正确代码", "代码对照", "逐行说明"])
     with tabs[0]:
         st.markdown("**题目情景**")
         st.write(result["同类题情景"])
@@ -492,9 +493,54 @@ def render_result(raw_text: str) -> tuple[dict | None, bool, list[str]]:
             st.write(result["同类题答案"])
         with st.expander("同类题正确代码"):
             st.code(result["同类题正确代码"], language="c")
+        if st.session_state.get("practice_notice"):
+            st.info(st.session_state["practice_notice"])
+        category = normalize_category(result.get("错因类别", ""))
+        if st.button(
+            "换一道同类题",
+            key="regenerate_practice_button",
+            disabled=category not in CATS,
+        ):
+            if max_calls > 0 and st.session_state["api_call_count"] >= max_calls:
+                st.error("本次会话的诊断次数已经用完。")
+            else:
+                st.session_state["api_call_count"] += 1
+                try:
+                    with st.spinner("正在更换同类题并检查代码……"):
+                        regenerated = regenerate_practice_sections(
+                            raw_text,
+                            st.session_state.get("code_input", ""),
+                            st.session_state.get("diagnosis_error", ""),
+                            st.session_state.get("problem_input", ""),
+                            max_attempts=3,
+                        )
+                    if regenerated["valid"]:
+                        st.session_state["raw_text"] = regenerated["raw_text"]
+                        st.session_state["practice_notice"] = (
+                            "已更换同类题，并通过格式与代码编译质检。"
+                        )
+                        status = st.session_state.get("agent_status") or {}
+                        status["code_quality_ok"] = bool(
+                            regenerated["code_quality"].get("ok")
+                        )
+                        status["code_quality_issues"] = regenerated[
+                            "code_quality"
+                        ].get("issues") or []
+                        st.session_state["agent_status"] = status
+                        st.rerun()
+                    else:
+                        st.session_state["practice_notice"] = ""
+                        st.warning("本次没有生成出可用的新同类题，已保留原来的题目。")
+                except DiagnosisError as exc:
+                    st.error(str(exc))
     with tabs[1]:
         st.code(result["正确代码"], language="c")
     with tabs[2]:
+        render_code_comparison(
+            st.session_state.get("code_input", ""),
+            result["正确代码"],
+        )
+    with tabs[3]:
         st.write(result["逐行说明"])
 
     with st.expander("查看原始 11 段回答"):
@@ -685,6 +731,7 @@ st.session_state.setdefault("code_input", "")
 st.session_state.setdefault("problem_input", "")
 st.session_state.setdefault("save_notice", "")
 st.session_state.setdefault("generation_notice", "")
+st.session_state.setdefault("practice_notice", "")
 try:
     max_calls = max(0, int(st.secrets.get("MAX_API_CALLS_PER_SESSION", 100)))
 except (TypeError, ValueError):
@@ -751,6 +798,7 @@ with tab_diagnose:
     if submitted:
         st.session_state["save_notice"] = ""
         st.session_state["generation_notice"] = ""
+        st.session_state["practice_notice"] = ""
         if not code_input.strip():
             st.error("请先输入出错的 C 代码。")
         elif max_calls > 0 and st.session_state["api_call_count"] >= max_calls:
@@ -827,6 +875,7 @@ with tab_diagnose:
         manual_text = st.text_area("粘贴【】格式回答", key="manual_result", height=220)
         if st.button("载入并校验"):
             st.session_state["save_notice"] = ""
+            st.session_state["practice_notice"] = ""
             st.session_state["agent_status"] = None
             st.session_state["raw_text"] = manual_text
             st.session_state["code_input"] = code_input

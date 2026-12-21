@@ -11,6 +11,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 PROMPT_PATH = HERE / "prompt_v6.txt"
+PRACTICE_PROMPT_PATH = HERE / "prompt_practice.txt"
 SECRETS_PATH = HERE / ".streamlit" / "secrets.toml"
 PLACEHOLDER = "PASTE_YOUR_KEY_HERE"
 
@@ -68,11 +69,11 @@ def api_key_configured() -> bool:
         return False
 
 
-def _read_prompt() -> str:
+def _read_prompt(path: Path = PROMPT_PATH) -> str:
     try:
-        return PROMPT_PATH.read_text(encoding="utf-8").strip()
+        return path.read_text(encoding="utf-8").strip()
     except OSError as exc:
-        raise DiagnosisError("无法读取 prompt_v6.txt。") from exc
+        raise DiagnosisError(f"无法读取 {path.name}。") from exc
 
 
 def _build_messages(
@@ -157,6 +158,52 @@ def _normalize_original_section(content: str, code: str) -> str:
     return pattern.sub(lambda _: replacement, content, count=1)
 
 
+def _chat_completion(
+    messages: list[dict[str, str]],
+    *,
+    max_tokens: int = 3500,
+    timeout: int = 180,
+) -> str:
+    settings = load_settings()
+    endpoint = settings["DEEPSEEK_BASE_URL"].rstrip("/") + "/chat/completions"
+    body = {
+        "model": settings["DEEPSEEK_MODEL"],
+        "messages": messages,
+        "temperature": 0.1,
+        "max_tokens": max_tokens,
+        "stream": False,
+    }
+    request = urllib.request.Request(
+        endpoint,
+        data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+        headers={
+            "Authorization": f"Bearer {settings['DEEPSEEK_API_KEY']}",
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            raw = response.read().decode("utf-8")
+    except urllib.error.HTTPError as exc:
+        details = exc.read().decode("utf-8", errors="replace")[:500]
+        raise DiagnosisError(
+            f"DeepSeek 请求失败（HTTP {exc.code}）。请检查 Key、余额和接口地址。"
+            + (f" 返回信息：{details}" if details else "")
+        ) from exc
+    except (urllib.error.URLError, TimeoutError) as exc:
+        raise DiagnosisError("无法连接 DeepSeek，请检查网络后重试。") from exc
+
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise DiagnosisError("DeepSeek 返回内容不是有效 JSON。") from exc
+    if payload.get("error"):
+        message = payload["error"].get("message", "未知错误")
+        raise DiagnosisError(f"DeepSeek 返回错误：{message}")
+    return _extract_content(payload)
+
+
 def diagnose(
     code: str,
     compiler_error: str,
@@ -184,51 +231,94 @@ def diagnose(
     if len(repair_context) > 16000:
         raise DiagnosisError("自动修复上下文太长。")
 
-    settings = load_settings()
-    endpoint = settings["DEEPSEEK_BASE_URL"].rstrip("/") + "/chat/completions"
-    body = {
-        "model": settings["DEEPSEEK_MODEL"],
-        "messages": _build_messages(
+    content = _chat_completion(
+        _build_messages(
             code,
             compiler_error,
             problem,
             history,
             repair_context,
         ),
-        "temperature": 0.1,
-        "max_tokens": 3500,
-        "stream": False,
-    }
-    request = urllib.request.Request(
-        endpoint,
-        data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
-        headers={
-            "Authorization": f"Bearer {settings['DEEPSEEK_API_KEY']}",
-            "Content-Type": "application/json",
-        },
-        method="POST",
+        timeout=timeout,
     )
-
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            raw = response.read().decode("utf-8")
-    except urllib.error.HTTPError as exc:
-        details = exc.read().decode("utf-8", errors="replace")[:500]
-        raise DiagnosisError(
-            f"DeepSeek 请求失败（HTTP {exc.code}）。请检查 Key、余额和接口地址。"
-            + (f" 返回信息：{details}" if details else "")
-        ) from exc
-    except (urllib.error.URLError, TimeoutError) as exc:
-        raise DiagnosisError("无法连接 DeepSeek，请检查网络后重试。") from exc
-
-    try:
-        payload = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise DiagnosisError("DeepSeek 返回内容不是有效 JSON。") from exc
-
-    if payload.get("error"):
-        message = payload["error"].get("message", "未知错误")
-        raise DiagnosisError(f"DeepSeek 返回错误：{message}")
-
-    content = _extract_content(payload)
     return _normalize_original_section(content, code)
+
+
+def _build_practice_messages(
+    code: str,
+    compiler_error: str,
+    problem: str,
+    diagnosis_text: str,
+    previous_practice: str,
+    repair_context: str,
+) -> list[dict[str, str]]:
+    user_parts = [
+        "请根据下面的原题诊断，生成一道新的同类题。",
+        "",
+        "<<<原题诊断开始>>>",
+        diagnosis_text[:14000],
+        "<<<原题诊断结束>>>",
+        "",
+        "<<<上一道同类题开始>>>",
+        previous_practice[:6000],
+        "<<<上一道同类题结束>>>",
+        "新题必须与上一道题不同，且只能针对原诊断的主要错误。",
+    ]
+    if code.strip():
+        user_parts.extend(["", "<<<原题代码开始>>>", code[:10000], "<<<原题代码结束>>>"])
+    if compiler_error.strip():
+        user_parts.extend(
+            [
+                "",
+                "<<<原题编译报错或运行现象开始>>>",
+                compiler_error[:5000],
+                "<<<原题编译报错或运行现象结束>>>",
+            ]
+        )
+    if problem.strip():
+        user_parts.extend(
+            [
+                "",
+                "<<<原题要求开始>>>",
+                problem[:5000],
+                "<<<原题要求结束>>>",
+            ]
+        )
+    if repair_context.strip():
+        user_parts.extend(
+            [
+                "",
+                "<<<上次同类题未通过校验的内容开始>>>",
+                repair_context[:14000],
+                "<<<上次同类题未通过校验的内容结束>>>",
+                "请修复全部问题，只输出完整的 4 段同类题内容，不解释。",
+            ]
+        )
+    return [
+        {"role": "system", "content": _read_prompt(PRACTICE_PROMPT_PATH)},
+        {"role": "user", "content": "\n".join(user_parts)},
+    ]
+
+
+def diagnose_practice(
+    code: str,
+    compiler_error: str,
+    problem: str,
+    diagnosis_text: str,
+    previous_practice: str,
+    repair_context: str = "",
+    timeout: int = 180,
+) -> str:
+    content = _chat_completion(
+        _build_practice_messages(
+            code.strip(),
+            compiler_error.strip(),
+            problem.strip(),
+            diagnosis_text.strip(),
+            previous_practice.strip(),
+            repair_context.strip(),
+        ),
+        max_tokens=2600,
+        timeout=timeout,
+    )
+    return content.strip()

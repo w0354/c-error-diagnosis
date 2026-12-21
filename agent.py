@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import re
+
 from compiler_tool import check_c
 from compiler_classifier import classify_compiler_errors
-from diagnose import diagnose
+from diagnose import diagnose, diagnose_practice
 from supabase_store import SupabaseError, list_records, list_recent_redo_attempts
-from validator import CATS, SPECIAL_CATS, check, parse
+from validator import CATS, FIELDS, SPECIAL_CATS, check, parse
 
 
 RUNTIME_CATEGORIES = {
@@ -15,6 +17,7 @@ RUNTIME_CATEGORIES = {
     "变量未初始化",
     "整数除法与除零",
 }
+PRACTICE_FIELDS = ["同类题情景", "同类题代码", "同类题答案", "同类题正确代码"]
 
 
 def _history_summary(records: list[dict], limit: int = 5) -> tuple[str, int]:
@@ -134,6 +137,167 @@ def _compile_generated_code(parsed: dict) -> dict:
         "retryable": any(item["available"] for item in checks.values()),
         "issues": issues,
         "checks": checks,
+    }
+
+
+def _compile_practice(parsed: dict, category: str) -> dict:
+    checks = {}
+    issues = []
+    for field in ("同类题代码", "同类题正确代码"):
+        result = check_c(parsed.get(field, ""))
+        checks[field] = {
+            "status": result.get("status"),
+            "available": bool(result.get("available")),
+            "errors": result.get("errors") or [],
+            "warnings": result.get("warnings") or [],
+        }
+        if not result.get("available"):
+            issues.append(f"{field}无法检查：编译器不可用")
+
+    correct = checks["同类题正确代码"]
+    if correct["available"] and correct["status"] != "通过":
+        issues.append("同类题正确代码编译失败")
+
+    practice = checks["同类题代码"]
+    if (
+        category in RUNTIME_CATEGORIES
+        and practice["available"]
+        and practice["status"] != "通过"
+    ):
+        issues.append("同类题属于逻辑/运行类错误，但同类题代码无法编译")
+
+    return {
+        "ok": not issues,
+        "retryable": any(item["available"] for item in checks.values()),
+        "issues": issues,
+        "checks": checks,
+    }
+
+
+def _validate_practice_response(
+    response: str,
+    parsed: dict,
+    previous_practice: dict,
+) -> list[str]:
+    issues = []
+    names = re.findall(r"【(.*?)】", response)
+    if names != PRACTICE_FIELDS:
+        issues.append("同类题必须只包含规定的 4 段，且顺序正确")
+    for field in PRACTICE_FIELDS:
+        if not str(parsed.get(field) or "").strip():
+            issues.append(f"缺少或为空：{field}")
+    if "```" in response:
+        issues.append("同类题不能使用 Markdown 代码围栏")
+    for field in ("同类题代码", "同类题正确代码"):
+        if "main" not in str(parsed.get(field) or ""):
+            issues.append(f"{field}不是完整程序")
+    answer = str(parsed.get("同类题答案") or "")
+    if "#include" in answer or re.search(r"\bmain\s*\(", answer):
+        issues.append("同类题答案不应粘贴完整代码")
+    previous_code = re.sub(
+        r"\s+", "", str(previous_practice.get("同类题代码") or "")
+    )
+    new_code = re.sub(r"\s+", "", str(parsed.get("同类题代码") or ""))
+    if previous_code and new_code == previous_code:
+        issues.append("新同类题与上一道题代码相同")
+    return issues
+
+
+def _merge_practice_sections(raw_text: str, practice: dict) -> str:
+    merged = parse(raw_text)
+    for field in PRACTICE_FIELDS:
+        merged[field] = str(practice.get(field) or "").strip()
+    return "\n\n".join(
+        f"【{field}】\n{merged.get(field, '').strip()}"
+        for field in FIELDS
+    )
+
+
+def regenerate_practice_sections(
+    raw_text: str,
+    code: str,
+    compiler_error: str,
+    problem: str = "",
+    max_attempts: int = 3,
+) -> dict:
+    """Regenerate only the four same-type-question sections."""
+    if max_attempts < 1 or max_attempts > 5:
+        raise ValueError("max_attempts must be between 1 and 5")
+    current = parse(raw_text)
+    category = _base_category(current.get("错因类别", ""))
+    if category not in CATS:
+        return {
+            "valid": False,
+            "raw_text": raw_text,
+            "parsed": current,
+            "attempts": 0,
+            "issues": ["当前诊断不是普通错因，不能更换同类题"],
+            "code_quality": {"ok": False, "issues": [], "checks": {}},
+        }
+
+    previous = {field: current.get(field, "") for field in PRACTICE_FIELDS}
+    previous_text = "\n\n".join(
+        f"【{field}】\n{str(previous[field]).strip()}"
+        for field in PRACTICE_FIELDS
+    )
+    repair_context = ""
+    attempt_log = []
+    last_issues = []
+    last_quality = {"ok": False, "retryable": True, "issues": [], "checks": {}}
+    for attempt in range(1, max_attempts + 1):
+        response = diagnose_practice(
+            code,
+            compiler_error,
+            problem,
+            raw_text,
+            previous_text,
+            repair_context=repair_context,
+        )
+        practice = parse(response)
+        issues = _validate_practice_response(response, practice, previous)
+        quality = _compile_practice(practice, category)
+        issues = issues + list(quality["issues"])
+        last_issues = issues
+        last_quality = quality
+        attempt_log.append(
+            {
+                "attempt": attempt,
+                "issues": list(issues),
+                "code_quality_ok": quality["ok"],
+            }
+        )
+        if not issues:
+            merged = _merge_practice_sections(raw_text, practice)
+            merged_valid, merged_problems = check(merged)
+            if merged_valid:
+                return {
+                    "valid": True,
+                    "raw_text": merged,
+                    "parsed": parse(merged),
+                    "attempts": attempt,
+                    "issues": [],
+                    "attempt_log": attempt_log,
+                    "code_quality": quality,
+                }
+            last_issues = merged_problems
+        if not quality.get("retryable", True):
+            break
+        repair_context = (
+            "\n".join(
+                f"{number}. {issue}"
+                for number, issue in enumerate(last_issues, start=1)
+            )
+            + "\n\n上一次同类题回答如下：\n"
+            + response[:14000]
+        )
+    return {
+        "valid": False,
+        "raw_text": raw_text,
+        "parsed": current,
+        "attempts": len(attempt_log),
+        "issues": last_issues,
+        "attempt_log": attempt_log,
+        "code_quality": last_quality,
     }
 
 
