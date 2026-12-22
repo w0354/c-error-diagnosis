@@ -603,15 +603,26 @@ def render_result(raw_text: str) -> tuple[dict | None, bool, list[str]]:
                     api_counted = True
                 try:
                     with st.spinner("正在更换同类题并检查代码……"):
-                        regenerated = regenerate_practice_sections(
-                            raw_text,
-                            st.session_state.get("code_input", ""),
-                            st.session_state.get("diagnosis_error", ""),
-                            st.session_state.get("problem_input", ""),
-                            max_attempts=3,
-                            allow_template=allow_template,
-                            excluded_template_ids=set(template_history),
-                        )
+                        try:
+                            regenerated = regenerate_practice_sections(
+                                raw_text,
+                                st.session_state.get("code_input", ""),
+                                st.session_state.get("diagnosis_error", ""),
+                                st.session_state.get("problem_input", ""),
+                                max_attempts=3,
+                                allow_template=allow_template,
+                                excluded_template_ids=set(template_history),
+                            )
+                        except TypeError as exc:
+                            if "unexpected keyword argument" not in str(exc):
+                                raise
+                            regenerated = regenerate_practice_sections(
+                                raw_text,
+                                st.session_state.get("code_input", ""),
+                                st.session_state.get("diagnosis_error", ""),
+                                st.session_state.get("problem_input", ""),
+                                max_attempts=3,
+                            )
                     if regenerated["valid"]:
                         if (
                             regenerated.get("practice_source") == "model"
