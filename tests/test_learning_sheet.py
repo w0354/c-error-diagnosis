@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import unittest
+from unittest.mock import patch
 
+import learning_sheet
 from learning_sheet import build_learning_sheet
 
 
@@ -44,7 +46,25 @@ class LearningSheetTests(unittest.TestCase):
         self.assertIn("同类题练习", sheet)
         self.assertIn("printf(&quot;x&quot;)</span>", sheet)
         self.assertIn("overflow:visible;", sheet)
-        self.assertNotIn("max-height:360px", sheet)
+        self.assertIn('.comparison [style*="max-height:360px"]', sheet)
+        self.assertIn("max-height: none !important;", sheet)
+
+    def test_falls_back_when_cached_comparison_function_has_old_signature(self) -> None:
+        record = {
+            "显示编号": "R004",
+            "student_code": "int main(void) { return 0 }",
+            "correct_code": "int main(void) { return 0; }",
+        }
+        with patch.object(
+            learning_sheet,
+            "build_comparison_html",
+            side_effect=[TypeError("unexpected keyword"), "<div>fallback</div>"],
+        ) as mocked:
+            sheet = build_learning_sheet(record)
+
+        self.assertEqual(mocked.call_count, 2)
+        self.assertIn("<div>fallback</div>", sheet)
+        self.assertIn("max-height: none !important;", sheet)
 
 
 if __name__ == "__main__":

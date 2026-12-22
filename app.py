@@ -278,15 +278,19 @@ def render_submitted_comparison(
     show_full_code: bool = True,
 ) -> None:
     st.markdown("#### 我的提交与正确代码对照")
-    render_code_comparison(
-        submitted_code,
-        correct_code,
-        left_label="我的提交",
-        right_label="正确代码",
-        title="重做代码对照",
-        subtitle="左侧是本次提交，右侧是正确代码",
-        identical_message="本次提交与正确代码完全一致，没有剩余差异。",
-    )
+    options = {
+        "left_label": "我的提交",
+        "right_label": "正确代码",
+        "title": "重做代码对照",
+        "subtitle": "左侧是本次提交，右侧是正确代码",
+        "identical_message": "本次提交与正确代码完全一致，没有剩余差异。",
+    }
+    try:
+        render_code_comparison(submitted_code, correct_code, **options)
+    except TypeError as exc:
+        if "unexpected keyword" not in str(exc):
+            raise
+        render_code_comparison(submitted_code, correct_code)
     if show_full_code:
         st.markdown("**完整正确代码**")
         st.code(correct_code or "无", language="c")

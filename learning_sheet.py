@@ -58,11 +58,16 @@ def build_learning_sheet(record: object) -> str:
 
     if student_code and correct_code:
         diff_rows = build_diff_rows(student_code, correct_code)
-        comparison = build_comparison_html(
-            diff_rows,
-            diff_counts(diff_rows),
-            scrollable=False,
-        )
+        counts = diff_counts(diff_rows)
+        try:
+            comparison = build_comparison_html(
+                diff_rows,
+                counts,
+                scrollable=False,
+            )
+        except TypeError:
+            # Compatibility with a stale cached code_diff module on hot reload.
+            comparison = build_comparison_html(diff_rows, counts)
     else:
         comparison = '<p class="empty">缺少完整原代码或正确代码，无法生成对照。</p>'
 
@@ -98,6 +103,10 @@ def build_learning_sheet(record: object) -> str:
     .body-text {{ margin: 8px 0; white-space: pre-wrap; }}
     .empty {{ color: #94a3b8; }}
     .notice {{ padding: 10px 14px; border-radius: 10px; background: #f1f5f9; color: #475569; }}
+    .comparison [style*="max-height:360px"] {{
+      max-height: none !important;
+      overflow: visible !important;
+    }}
     footer {{ margin-top: 28px; padding-top: 14px; border-top: 1px solid #e5e7eb; color: #64748b; font-size: .82rem; }}
     @media print {{
       body {{ padding: 0; background: #fff; }}
