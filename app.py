@@ -532,9 +532,22 @@ def render_result(raw_text: str) -> tuple[dict | None, bool, list[str]]:
             unsafe_allow_html=True,
         )
 
-    summary_card(col1, "错因类别", result["错因类别"], emphasized=True)
+    raw_category = result["错因类别"].strip()
+    display_category = (
+        "代码本身未见错误（补充题目后再判断）"
+        if raw_category == "需题目"
+        else raw_category
+    )
+    summary_card(col1, "错因类别", display_category, emphasized=True)
     summary_card(col2, "知识点", result["知识点"])
     summary_card(col3, "格式校验", "通过" if valid else "未通过", emphasized=True)
+
+    if raw_category == "需题目":
+        st.info(
+            "当前代码能够编译，且仅凭代码本身没有发现确定错误。"
+            "请把题目要求、样例或预期结果填入上方“题目要求与样例（可留空）”，"
+            "然后再次点击“开始诊断”。系统会按题意重新判断，并重新生成正确代码。"
+        )
 
     if valid:
         st.success("11 段格式校验通过。")
