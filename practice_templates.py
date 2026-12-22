@@ -475,6 +475,243 @@ int main(void) {
         validation_mode="compile_error",
         expected_error="too few arguments",
     ),
+    PracticeTemplate(
+        id="SPELL01",
+        category="拼写错误",
+        scenario="把学生成绩 90 保存到 Student 的 score 成员并输出。",
+        wrong_code="""#include <stdio.h>
+struct Student { int score; };
+int main(void) {
+    struct Student s;
+    s.socre = 90;
+    printf("%d\\n", s.score);
+    return 0;
+}""",
+        answer="第5行把成员名 score 拼成了 socre，结构体中没有这个成员。",
+        correct_code="""#include <stdio.h>
+struct Student { int score; };
+int main(void) {
+    struct Student s;
+    s.score = 90;
+    printf("%d\\n", s.score);
+    return 0;
+}""",
+        validation_mode="compile_error",
+        expected_error="has no member named",
+    ),
+    PracticeTemplate(
+        id="SPELL02",
+        category="拼写错误",
+        scenario="把书的页数 120 保存到 Book 的 pages 成员并输出。",
+        wrong_code="""#include <stdio.h>
+struct Book { int pages; };
+int main(void) {
+    struct Book b;
+    b.page = 120;
+    printf("%d\\n", b.pages);
+    return 0;
+}""",
+        answer="第5行把成员名 pages 拼成了 page，结构体中没有这个成员。",
+        correct_code="""#include <stdio.h>
+struct Book { int pages; };
+int main(void) {
+    struct Book b;
+    b.pages = 120;
+    printf("%d\\n", b.pages);
+    return 0;
+}""",
+        validation_mode="compile_error",
+        expected_error="has no member named",
+    ),
+    PracticeTemplate(
+        id="BOUND01",
+        category="数组下标越界",
+        scenario="已知数组 {70, 80, 90}，输出最后一个元素。",
+        wrong_code="""#include <stdio.h>
+int main(void) {
+    int scores[3] = {70, 80, 90};
+    printf("%d\\n", scores[3]);
+    return 0;
+}""",
+        answer="长度为 3 的数组有效下标是 0 到 2，第4行访问 scores[3] 已经越界。",
+        correct_code="""#include <stdio.h>
+int main(void) {
+    int scores[3] = {70, 80, 90};
+    printf("%d\\n", scores[2]);
+    return 0;
+}""",
+        validation_mode="strict_warning_error",
+    ),
+    PracticeTemplate(
+        id="BOUND02",
+        category="数组下标越界",
+        scenario="已知数组 {2, 4, 6, 8}，输出最后一个元素。",
+        wrong_code="""#include <stdio.h>
+int main(void) {
+    int a[4] = {2, 4, 6, 8};
+    printf("%d\\n", a[4]);
+    return 0;
+}""",
+        answer="长度为 4 的数组有效下标是 0 到 3，第4行访问 a[4] 已经越界。",
+        correct_code="""#include <stdio.h>
+int main(void) {
+    int a[4] = {2, 4, 6, 8};
+    printf("%d\\n", a[3]);
+    return 0;
+}""",
+        validation_mode="strict_warning_error",
+    ),
+    PracticeTemplate(
+        id="PTR01",
+        category="指针问题",
+        scenario="创建结点，把它的 value 设为 1 并输出。",
+        wrong_code="""#include <stdio.h>
+struct Node;
+int main(void) {
+    struct Node *p;
+    p->value = 1;
+    printf("%d\\n", p->value);
+    return 0;
+}""",
+        answer="第5行访问了不完整类型 struct Node 的成员，使用指针前必须先完整定义结构体并让它指向有效对象。",
+        correct_code="""#include <stdio.h>
+struct Node { int value; };
+int main(void) {
+    struct Node node;
+    struct Node *p = &node;
+    p->value = 1;
+    printf("%d\\n", p->value);
+    return 0;
+}""",
+        validation_mode="compile_error",
+        expected_error="incomplete type",
+    ),
+    PracticeTemplate(
+        id="PTR02",
+        category="指针问题",
+        scenario="通过 void 指针把整数 0 改成 10 并输出。",
+        wrong_code="""#include <stdio.h>
+int main(void) {
+    int value = 0;
+    void *p;
+    *p = 10;
+    printf("%d\\n", value);
+    return 0;
+}""",
+        answer="第5行直接解引用 void 指针不合法，应先让指针指向 value 并转换为 int *。",
+        correct_code="""#include <stdio.h>
+int main(void) {
+    int value = 0;
+    void *p = &value;
+    *(int *)p = 10;
+    printf("%d\\n", value);
+    return 0;
+}""",
+        validation_mode="compile_error",
+        expected_error="void expression",
+    ),
+    PracticeTemplate(
+        id="STRING01",
+        category="字符串处理",
+        scenario="判断字符数组 s 的内容是否为 cat，相等输出 same，否则输出 different。",
+        wrong_code="""#include <stdio.h>
+int main(void) {
+    char s[] = "cat";
+    if (s == "cat")
+        printf("same\\n");
+    else
+        printf("different\\n");
+    return 0;
+}""",
+        answer="第4行用 == 比较字符数组地址和字符串常量地址，不能比较字符串内容。",
+        correct_code="""#include <stdio.h>
+#include <string.h>
+int main(void) {
+    char s[] = "cat";
+    if (strcmp(s, "cat") == 0)
+        printf("same\\n");
+    else
+        printf("different\\n");
+    return 0;
+}""",
+        validation_mode="runtime_wrong",
+        expected_correct_output="same",
+    ),
+    PracticeTemplate(
+        id="STRING02",
+        category="字符串处理",
+        scenario="比较字符数组 a 和 b 的内容是否都为 dog，相同输出 same，否则输出 different。",
+        wrong_code="""#include <stdio.h>
+int main(void) {
+    char a[] = "dog";
+    char b[] = "dog";
+    if (a == b)
+        printf("same\\n");
+    else
+        printf("different\\n");
+    return 0;
+}""",
+        answer="第5行比较的是两个数组的首地址，而不是数组中的字符内容。",
+        correct_code="""#include <stdio.h>
+#include <string.h>
+int main(void) {
+    char a[] = "dog";
+    char b[] = "dog";
+    if (strcmp(a, b) == 0)
+        printf("same\\n");
+    else
+        printf("different\\n");
+    return 0;
+}""",
+        validation_mode="runtime_wrong",
+        expected_correct_output="same",
+    ),
+    PracticeTemplate(
+        id="UNINIT01",
+        category="变量未初始化",
+        scenario="求数组 {1, 2, 3} 的元素总和并输出。",
+        wrong_code="""#include <stdio.h>
+int main(void) {
+    int a[3] = {1, 2, 3};
+    int i, sum;
+    for (i = 0; i < 3; i++)
+        sum += a[i];
+    printf("%d\\n", sum);
+    return 0;
+}""",
+        answer="第4行累加器 sum 没有初始化，第6行直接累加会使用不确定的初值。",
+        correct_code="""#include <stdio.h>
+int main(void) {
+    int a[3] = {1, 2, 3};
+    int i, sum = 0;
+    for (i = 0; i < 3; i++)
+        sum += a[i];
+    printf("%d\\n", sum);
+    return 0;
+}""",
+        validation_mode="strict_warning_error",
+    ),
+    PracticeTemplate(
+        id="UNINIT02",
+        category="变量未初始化",
+        scenario="把 total 增加 5 并输出结果。",
+        wrong_code="""#include <stdio.h>
+int main(void) {
+    int total;
+    total += 5;
+    printf("%d\\n", total);
+    return 0;
+}""",
+        answer="第3行 total 没有初始化，第4行直接参与加法会得到不确定结果。",
+        correct_code="""#include <stdio.h>
+int main(void) {
+    int total = 0;
+    total += 5;
+    printf("%d\\n", total);
+    return 0;
+}""",
+        validation_mode="strict_warning_error",
+    ),
 )
 
 
@@ -570,7 +807,44 @@ def validate_template(template: PracticeTemplate) -> dict:
         wrong_path.write_text(template.wrong_code, encoding="utf-8")
         correct_path.write_text(template.correct_code, encoding="utf-8")
 
-        if template.validation_mode in {"compile_error", "runtime_wrong", "runtime_error"}:
+        if template.validation_mode == "strict_warning_error":
+            strict_flags = [
+                "-O2",
+                "-std=c99",
+                "-Wall",
+                "-Wextra",
+                "-Werror=uninitialized",
+                "-Werror=array-bounds",
+            ]
+            wrong_compile = _run_process(
+                [
+                    compiler,
+                    *strict_flags,
+                    str(wrong_path),
+                    "-o",
+                    str(workdir / "wrong_strict.exe"),
+                ]
+            )
+            correct_compile = _run_process(
+                [
+                    compiler,
+                    *strict_flags,
+                    str(correct_path),
+                    "-o",
+                    str(workdir / "correct_strict.exe"),
+                ]
+            )
+            result["wrong_compile"] = (
+                "失败" if wrong_compile.returncode != 0 else "通过"
+            )
+            result["correct_compile"] = (
+                "通过" if correct_compile.returncode == 0 else "失败"
+            )
+            if wrong_compile.returncode == 0:
+                issues.append("错误代码没有触发严格编译警告")
+            if correct_compile.returncode != 0:
+                issues.append("正确代码未通过严格编译")
+        elif template.validation_mode in {"compile_error", "runtime_wrong", "runtime_error"}:
             wrong_compile = _run_process(
                 [
                     compiler,

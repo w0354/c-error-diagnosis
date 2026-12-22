@@ -201,6 +201,7 @@ class PracticeRegenerationTests(unittest.TestCase):
                 "int main(void) { return 0; }",
                 "expected ';'",
                 max_attempts=3,
+                allow_template=False,
             )
 
         self.assertTrue(result["valid"])
@@ -235,6 +236,7 @@ class PracticeRegenerationTests(unittest.TestCase):
                 "int main(void) { return 0; }",
                 "expected ';'",
                 max_attempts=3,
+                allow_template=False,
             )
 
         self.assertTrue(result["valid"])

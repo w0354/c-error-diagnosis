@@ -12,11 +12,11 @@ from practice_templates import (
 
 
 class PracticeTemplateTests(unittest.TestCase):
-    def test_covers_ten_categories_with_two_templates_each(self) -> None:
+    def test_covers_all_fifteen_categories_with_two_templates_each(self) -> None:
         counts = Counter(template.category for template in TEMPLATES)
 
-        self.assertEqual(len(TEMPLATES), 20)
-        self.assertEqual(len(counts), 10)
+        self.assertEqual(len(TEMPLATES), 30)
+        self.assertEqual(len(counts), 15)
         self.assertTrue(all(count == 2 for count in counts.values()))
 
     def test_all_templates_pass_compile_and_runtime_validation(self) -> None:
