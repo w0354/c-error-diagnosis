@@ -4,7 +4,13 @@ import re
 
 from compiler_tool import check_c
 from compiler_classifier import classify_compiler_errors
-from diagnose import diagnose, diagnose_practice
+from diagnose import diagnose, diagnose_practice, verify_practice_category
+from practice_templates import (
+    seed_from_text,
+    select_template,
+    templates_for_category,
+    to_practice_sections,
+)
 from supabase_store import SupabaseError, list_records, list_recent_redo_attempts
 from validator import CATS, FIELDS, SPECIAL_CATS, check, parse
 
@@ -18,6 +24,14 @@ RUNTIME_CATEGORIES = {
     "整数除法与除零",
 }
 PRACTICE_FIELDS = ["同类题情景", "同类题代码", "同类题答案", "同类题正确代码"]
+COMPILE_SIGNATURE_CATEGORIES = {
+    "漏分号",
+    "括号不配对",
+    "预处理指令错误",
+    "变量未声明",
+    "类型不匹配",
+    "函数返回值与参数",
+}
 
 
 def _history_summary(records: list[dict], limit: int = 5) -> tuple[str, int]:
@@ -213,12 +227,72 @@ def _merge_practice_sections(raw_text: str, practice: dict) -> str:
     )
 
 
+def _verify_practice_target(
+    practice: dict,
+    category: str,
+    knowledge: str,
+    original_diagnosis: str,
+) -> dict:
+    if category in COMPILE_SIGNATURE_CATEGORIES:
+        compiler = check_c(str(practice.get("同类题代码") or ""))
+        if not compiler.get("available"):
+            return {
+                "ok": False,
+                "issue": "无法核对同类题错因：编译器不可用",
+                "reason": "编译器不可用",
+            }
+        suggestion = classify_compiler_errors(compiler.get("errors") or [])
+        matched_categories = {
+            item["category"] for item in suggestion.get("matched") or []
+        }
+        if (
+            not compiler.get("success")
+            and matched_categories == {category}
+        ):
+            return {
+                "ok": True,
+                "issue": "",
+                "reason": f"编译器初筛与目标错因一致：{category}",
+            }
+        detected = "、".join(sorted(matched_categories)) or "未识别"
+        return {
+            "ok": False,
+            "issue": (
+                f"同类题目标错因核对失败：要求“{category}”，"
+                f"编译器初筛为“{detected}”"
+            ),
+            "reason": f"编译器初筛为“{detected}”",
+        }
+
+    verification_text = verify_practice_category(
+        category,
+        knowledge,
+        practice,
+        original_diagnosis,
+    )
+    verified = parse(verification_text)
+    verdict = str(verified.get("符合目标错因") or "").strip()
+    reason = str(verified.get("原因") or "").strip()
+    if verdict == "是":
+        return {"ok": True, "issue": "", "reason": reason}
+    return {
+        "ok": False,
+        "issue": (
+            f"同类题目标错因核对失败：核验结论为“{verdict or '未识别'}”"
+            + (f"，{reason}" if reason else "")
+        ),
+        "reason": reason,
+    }
+
+
 def regenerate_practice_sections(
     raw_text: str,
     code: str,
     compiler_error: str,
     problem: str = "",
     max_attempts: int = 3,
+    allow_template: bool = True,
+    excluded_template_ids: set[str] | None = None,
 ) -> dict:
     """Regenerate only the four same-type-question sections."""
     if max_attempts < 1 or max_attempts > 5:
@@ -236,6 +310,44 @@ def regenerate_practice_sections(
         }
 
     previous = {field: current.get(field, "") for field in PRACTICE_FIELDS}
+    template = (
+        select_template(
+            category,
+            previous_code=previous.get("同类题代码", ""),
+            seed=seed_from_text(
+                raw_text + str(previous.get("同类题代码") or "")
+            ),
+            excluded_ids=excluded_template_ids,
+        )
+        if allow_template
+        else None
+    )
+    if template is not None:
+        sections = to_practice_sections(template)
+        merged = _merge_practice_sections(raw_text, sections)
+        merged_valid, merged_problems = check(merged)
+        quality = _compile_practice(sections, category)
+        if merged_valid and quality["ok"]:
+            return {
+                "valid": True,
+                "raw_text": merged,
+                "parsed": parse(merged),
+                "attempts": 1,
+                "issues": [],
+                "attempt_log": [
+                    {
+                        "attempt": 1,
+                        "issues": [],
+                        "code_quality_ok": True,
+                        "source": "template",
+                        "template_id": template.id,
+                    }
+                ],
+                "code_quality": quality,
+                "practice_source": "template",
+                "template_id": template.id,
+            }
+
     previous_text = "\n\n".join(
         f"【{field}】\n{str(previous[field]).strip()}"
         for field in PRACTICE_FIELDS
@@ -244,6 +356,7 @@ def regenerate_practice_sections(
     attempt_log = []
     last_issues = []
     last_quality = {"ok": False, "retryable": True, "issues": [], "checks": {}}
+    category_verification = {"ok": False, "issue": "", "reason": ""}
     for attempt in range(1, max_attempts + 1):
         response = diagnose_practice(
             code,
@@ -257,6 +370,16 @@ def regenerate_practice_sections(
         issues = _validate_practice_response(response, practice, previous)
         quality = _compile_practice(practice, category)
         issues = issues + list(quality["issues"])
+        category_verification = {"ok": False, "issue": "", "reason": ""}
+        if not issues:
+            category_verification = _verify_practice_target(
+                practice,
+                category,
+                str(current.get("知识点") or ""),
+                raw_text,
+            )
+            if not category_verification["ok"]:
+                issues.append(category_verification["issue"])
         last_issues = issues
         last_quality = quality
         attempt_log.append(
@@ -264,6 +387,8 @@ def regenerate_practice_sections(
                 "attempt": attempt,
                 "issues": list(issues),
                 "code_quality_ok": quality["ok"],
+                "target_verification_ok": category_verification["ok"],
+                "target_verification_reason": category_verification["reason"],
             }
         )
         if not issues:
@@ -278,6 +403,8 @@ def regenerate_practice_sections(
                     "issues": [],
                     "attempt_log": attempt_log,
                     "code_quality": quality,
+                    "practice_source": "model",
+                    "template_id": "",
                 }
             last_issues = merged_problems
         if not quality.get("retryable", True):
@@ -298,6 +425,8 @@ def regenerate_practice_sections(
         "issues": last_issues,
         "attempt_log": attempt_log,
         "code_quality": last_quality,
+        "practice_source": "model",
+        "template_id": "",
     }
 
 
@@ -394,7 +523,9 @@ def diagnose_with_agent(
     }
     valid = False
     attempts_used = 0
+    selected_template = None
     for attempt in range(1, max_attempts + 1):
+        selected_template = None
         attempts_used = attempt
         raw_text = diagnose(
             code,
@@ -417,6 +548,23 @@ def diagnose_with_agent(
                 )
                 format_valid = False
 
+        if (
+            format_valid
+            and model_category in CATS
+            and templates_for_category(model_category)
+        ):
+            selected_template = select_template(
+                model_category,
+                seed=seed_from_text(code),
+            )
+            if selected_template is not None:
+                raw_text = _merge_practice_sections(
+                    raw_text,
+                    to_practice_sections(selected_template),
+                )
+                parsed = parse(raw_text)
+                format_valid, problems = check(raw_text)
+
         code_quality = _compile_generated_code(parsed)
         valid = format_valid and code_quality["ok"]
         attempt_log.append(
@@ -426,6 +574,12 @@ def diagnose_with_agent(
                 "code_quality_ok": code_quality["ok"],
                 "problems": list(problems),
                 "code_quality_issues": list(code_quality["issues"]),
+                "practice_source": (
+                    "template" if selected_template is not None else "model"
+                ),
+                "template_id": (
+                    selected_template.id if selected_template is not None else ""
+                ),
             }
         )
         if valid or not code_quality.get("retryable", True):
@@ -447,6 +601,12 @@ def diagnose_with_agent(
         "attempts": attempts_used,
         "attempt_log": attempt_log,
         "code_quality": code_quality,
+        "practice_source": (
+            "template" if selected_template is not None else "model"
+        ),
+        "template_id": (
+            selected_template.id if selected_template is not None else ""
+        ),
         "memory_review_hint": _memory_review_hint(
             memory_text, parsed, memory_count
         ),

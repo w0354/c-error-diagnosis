@@ -79,6 +79,8 @@ class AgentQualityGateTests(unittest.TestCase):
         self.assertTrue(result["valid"])
         self.assertEqual(result["attempts"], 2)
         self.assertTrue(result["code_quality"]["ok"])
+        self.assertEqual(result["practice_source"], "template")
+        self.assertTrue(result["template_id"].startswith("SEMI"))
 
     def test_rejects_generated_code_that_does_not_compile(self) -> None:
         parsed = {

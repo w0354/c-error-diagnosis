@@ -12,6 +12,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 PROMPT_PATH = HERE / "prompt_v6.txt"
 PRACTICE_PROMPT_PATH = HERE / "prompt_practice.txt"
+PRACTICE_VERIFY_PROMPT_PATH = HERE / "prompt_practice_verify.txt"
 SECRETS_PATH = HERE / ".streamlit" / "secrets.toml"
 PLACEHOLDER = "PASTE_YOUR_KEY_HERE"
 
@@ -322,3 +323,52 @@ def diagnose_practice(
         timeout=timeout,
     )
     return content.strip()
+
+
+def verify_practice_category(
+    category: str,
+    knowledge: str,
+    practice: dict[str, str],
+    original_diagnosis: str = "",
+    timeout: int = 120,
+) -> str:
+    user_content = f"""目标错因：{category.strip()}
+目标知识点：{knowledge.strip() or "未指定"}
+
+同类题情景：
+<<<
+{str(practice.get("同类题情景") or "").strip()}
+>>>
+
+同类题错误代码：
+<<<
+{str(practice.get("同类题代码") or "").strip()}
+>>>
+
+同类题答案：
+<<<
+{str(practice.get("同类题答案") or "").strip()}
+>>>
+
+同类题正确代码：
+<<<
+{str(practice.get("同类题正确代码") or "").strip()}
+>>>
+
+原题诊断摘要：
+<<<
+{original_diagnosis[:5000].strip()}
+>>>
+
+请判断这道同类题是否准确对应目标错因，并严格按两段格式输出。"""
+    return _chat_completion(
+        [
+            {
+                "role": "system",
+                "content": _read_prompt(PRACTICE_VERIFY_PROMPT_PATH),
+            },
+            {"role": "user", "content": user_content},
+        ],
+        max_tokens=500,
+        timeout=timeout,
+    )

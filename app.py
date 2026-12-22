@@ -12,6 +12,12 @@ from agent import diagnose_with_agent, regenerate_practice_sections
 from code_diff import render_code_comparison
 from diagnose import DiagnosisError, api_key_configured
 from learning_sheet import build_learning_sheet
+from practice_templates import (
+    TEMPLATES,
+    template_by_id,
+    templates_for_category,
+    validate_template,
+)
 from record_search import filter_records_by_query
 from redo_review import review_redo
 from supabase_store import (
@@ -82,6 +88,14 @@ CATEGORY_ALIASES = {
 @st.cache_data(ttl=10, show_spinner=False)
 def fetch_records(owner_code: str = "owner") -> list[dict]:
     return list_records(owner_code=owner_code, timeout=8)
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def cached_template_validation(template_id: str) -> dict:
+    template = template_by_id(template_id)
+    if template is None:
+        return {"ok": False, "issues": ["模板不存在"]}
+    return validate_template(template)
 
 
 def load_rows(owner_code: str = "owner") -> pd.DataFrame:
@@ -540,6 +554,17 @@ def render_result(raw_text: str) -> tuple[dict | None, bool, list[str]]:
     with tabs[0]:
         st.markdown("**题目情景**")
         st.write(result["同类题情景"])
+        status = st.session_state.get("agent_status") or {}
+        if status.get("practice_source") == "template":
+            st.success(
+                "同类题来源：受控模板库"
+                + (f"（{status.get('template_id')}）" if status.get("template_id") else "")
+                + "，已通过编译与运行验证。"
+            )
+        elif status.get("practice_source") == "model":
+            st.caption(
+                "同类题来源：模型生成，并已通过目标错因核对与代码编译质检。"
+            )
         st.markdown("**题目代码**")
         st.code(result["同类题代码"], language="c")
         with st.expander("同类题答案"):
@@ -554,10 +579,29 @@ def render_result(raw_text: str) -> tuple[dict | None, bool, list[str]]:
             key="regenerate_practice_button",
             disabled=category not in CATS,
         ):
-            if max_calls > 0 and st.session_state["api_call_count"] >= max_calls:
+            status = st.session_state.get("agent_status") or {}
+            template_history = list(status.get("template_history") or [])
+            if not template_history and status.get("template_id"):
+                template_history.append(status["template_id"])
+            category_templates = templates_for_category(category)
+            available_templates = [
+                template
+                for template in category_templates
+                if template.id not in set(template_history)
+            ]
+            allow_template = bool(available_templates)
+            needs_api = not allow_template
+            if (
+                needs_api
+                and max_calls > 0
+                and st.session_state["api_call_count"] >= max_calls
+            ):
                 st.error("本次会话的诊断次数已经用完。")
             else:
-                st.session_state["api_call_count"] += 1
+                api_counted = False
+                if needs_api:
+                    st.session_state["api_call_count"] += 1
+                    api_counted = True
                 try:
                     with st.spinner("正在更换同类题并检查代码……"):
                         regenerated = regenerate_practice_sections(
@@ -566,19 +610,35 @@ def render_result(raw_text: str) -> tuple[dict | None, bool, list[str]]:
                             st.session_state.get("diagnosis_error", ""),
                             st.session_state.get("problem_input", ""),
                             max_attempts=3,
+                            allow_template=allow_template,
+                            excluded_template_ids=set(template_history),
                         )
                     if regenerated["valid"]:
+                        if (
+                            regenerated.get("practice_source") == "model"
+                            and not api_counted
+                        ):
+                            st.session_state["api_call_count"] += 1
                         st.session_state["raw_text"] = regenerated["raw_text"]
                         st.session_state["practice_notice"] = (
                             "已更换同类题，并通过格式与代码编译质检。"
                         )
-                        status = st.session_state.get("agent_status") or {}
                         status["code_quality_ok"] = bool(
                             regenerated["code_quality"].get("ok")
                         )
                         status["code_quality_issues"] = regenerated[
                             "code_quality"
                         ].get("issues") or []
+                        status["practice_source"] = regenerated.get(
+                            "practice_source", "model"
+                        )
+                        status["template_id"] = regenerated.get("template_id", "")
+                        if (
+                            regenerated.get("practice_source") == "template"
+                            and regenerated.get("template_id")
+                        ):
+                            template_history.append(regenerated["template_id"])
+                        status["template_history"] = template_history
                         st.session_state["agent_status"] = status
                         st.rerun()
                     else:
@@ -813,7 +873,9 @@ with st.sidebar:
         remaining = max(0, max_calls - st.session_state["api_call_count"])
         st.caption(f"本会话剩余诊断次数：{remaining}")
 
-tab_diagnose, tab_records, tab_quality = st.tabs(["一键诊断", "错题库与复习", "项目质量"])
+tab_diagnose, tab_records, tab_templates, tab_quality = st.tabs(
+    ["一键诊断", "错题库与复习", "同类题模板库", "项目质量"]
+)
 
 with tab_diagnose:
     if st.session_state.get("generation_notice"):
@@ -912,6 +974,16 @@ with tab_diagnose:
                         "problems": [],
                         "code_quality_ok": bool(code_quality.get("ok")),
                         "code_quality_issues": code_quality.get("issues") or [],
+                        "practice_source": agent_result.get(
+                            "practice_source", "model"
+                        ),
+                        "template_id": agent_result.get("template_id", ""),
+                        "template_history": (
+                            [agent_result.get("template_id")]
+                            if agent_result.get("practice_source") == "template"
+                            and agent_result.get("template_id")
+                            else []
+                        ),
                     }
                 else:
                     st.session_state["generation_notice"] = (
@@ -923,18 +995,6 @@ with tab_diagnose:
                 st.error(str(exc))
             except Exception as exc:
                 st.error(f"诊断过程出现意外错误：{exc}")
-
-    with st.expander("高级：粘贴已有诊断回答"):
-        manual_text = st.text_area("粘贴【】格式回答", key="manual_result", height=220)
-        if st.button("载入并校验"):
-            st.session_state["save_notice"] = ""
-            st.session_state["practice_notice"] = ""
-            st.session_state["agent_status"] = None
-            st.session_state["raw_text"] = manual_text
-            st.session_state["code_input"] = code_input
-            st.session_state["diagnosis_error"] = error_input
-            st.session_state["problem_input"] = problem_input
-            st.rerun()
 
     raw_text = st.session_state["raw_text"]
     render_agent_status()
@@ -1088,6 +1148,68 @@ with tab_records:
                     st.code(practice_code, language="c")
                     render_redo_verifier(record, record_uuid, learner_code)
             render_redo_history(record_uuid, learner_code, record)
+
+with tab_templates:
+    st.subheader("受控同类题模板库")
+    st.caption(
+        "模板题由固定程序、固定错误注入和已知答案组成；错误复现与正确代码"
+        "都由 C 编译器实际验证，不依赖模型自由编写。"
+    )
+    template_categories = sorted({template.category for template in TEMPLATES})
+    template_metric1, template_metric2, template_metric3 = st.columns(3)
+    template_metric1.metric("覆盖错因", f"{len(template_categories)} / 15")
+    template_metric2.metric("已验证模板", len(TEMPLATES))
+    template_metric3.metric("每类模板", "2")
+
+    selected_template_category = st.selectbox(
+        "选择错因类别",
+        template_categories,
+        key="template_category",
+    )
+    category_templates = templates_for_category(selected_template_category)
+    selected_template_id = st.selectbox(
+        "选择同类题模板",
+        [template.id for template in category_templates],
+        format_func=lambda template_id: (
+            f"{template_id}｜{template_by_id(template_id).scenario}"
+        ),
+        key=f"template_select_{selected_template_category}",
+    )
+    selected_template = template_by_id(selected_template_id)
+    if selected_template is not None:
+        st.markdown("**题目情景**")
+        st.write(selected_template.scenario)
+        wrong_column, correct_column = st.columns(2)
+        with wrong_column:
+            st.markdown("**错误代码**")
+            st.code(selected_template.wrong_code, language="c")
+        with correct_column:
+            st.markdown("**正确代码**")
+            st.code(selected_template.correct_code, language="c")
+        with st.expander("查看同类题答案"):
+            st.write(selected_template.answer)
+
+        if st.button("运行验证此模板", key="validate_template_button"):
+            validation = cached_template_validation(selected_template.id)
+            if validation["ok"]:
+                st.success("模板验证通过：错误可复现，正确代码运行结果符合预期。")
+            else:
+                st.error("模板验证失败：" + "；".join(validation["issues"]))
+            verify_left, verify_right, verify_third = st.columns(3)
+            verify_left.metric("错误代码编译", validation.get("wrong_compile") or "未运行")
+            verify_right.metric(
+                "正确代码编译", validation.get("correct_compile") or "未运行"
+            )
+            if selected_template.validation_mode == "compile_error":
+                verify_third.metric("预期编译错误", selected_template.expected_error)
+                st.caption("该模板验证错误代码能稳定产生目标编译错误。")
+            else:
+                verify_third.metric(
+                    "正确代码输出", validation.get("correct_output") or "无"
+                )
+                st.write(f"错误代码运行：{validation.get('wrong_run') or '未运行'}")
+                st.write(f"错误代码输出：{validation.get('wrong_output') or '无'}")
+                st.write(f"正确代码输出：{validation.get('correct_output') or '无'}")
 
 with tab_quality:
     quality_data = normalize_dataframe(load_rows(learner_code))
