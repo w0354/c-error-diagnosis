@@ -697,7 +697,6 @@ def render_review_challenge(review_dataframe, owner_code: str) -> None:
                         verdict=result["verdict"],
                         reason=result.get("reason", ""),
                         suggestion=result.get("suggestion", ""),
-                        timeout=10,
                     )
                 except SupabaseError as exc:
                     persistence_warning = str(exc)
@@ -707,7 +706,6 @@ def render_review_challenge(review_dataframe, owner_code: str) -> None:
                         update_redo(
                             item["uuid"],
                             owner_code=owner_code,
-                            timeout=10,
                         )
                     except SupabaseError as exc:
                         state["last_feedback"] = result

@@ -152,7 +152,6 @@ def update_redo(
     record_uuid: str,
     redo_status: str = "√ 已重做",
     owner_code: str = OWNER_CODE,
-    timeout: int = 30,
 ) -> int:
     rows = _request(
         "PATCH",
@@ -163,7 +162,6 @@ def update_redo(
             "updated_at": datetime.now(timezone.utc).isoformat(),
         },
         prefer="return=representation",
-        timeout=timeout,
     )
     return len(rows) if isinstance(rows, list) else 0
 
@@ -191,7 +189,6 @@ def insert_redo_attempt(
     verdict: str,
     reason: str = "",
     suggestion: str = "",
-    timeout: int = 30,
 ) -> dict:
     rows = _request(
         "POST",
@@ -209,7 +206,6 @@ def insert_redo_attempt(
             }
         ],
         prefer="return=representation",
-        timeout=timeout,
     )
     if not isinstance(rows, list) or not rows:
         raise SupabaseError("Supabase 没有返回已保存的重做记录。")
