@@ -1,0 +1,127 @@
+from __future__ import annotations
+
+import html
+from typing import Any
+
+import pandas as pd
+
+
+CHALLENGE_LIMIT = 3
+
+
+def build_review_queue(review_dataframe: pd.DataFrame) -> list[dict[str, str]]:
+    items: list[dict[str, str]] = []
+    for _, row in review_dataframe.iterrows():
+        student_code = str(row.get("student_code") or "").strip()
+        correct_code = str(row.get("correct_code") or "").strip()
+        if not student_code or not correct_code:
+            continue
+        items.append(
+            {
+                "uuid": str(row.get("数据库ID") or "").strip(),
+                "display_id": str(row.get("显示编号") or "").strip(),
+                "category": str(row.get("它判的类别") or "").strip(),
+                "knowledge": str(row.get("知识点") or "").strip(),
+                "problem_text": str(row.get("problem_text") or "").strip(),
+                "student_code": student_code,
+                "correct_code": correct_code,
+            }
+        )
+        if len(items) >= CHALLENGE_LIMIT:
+            break
+    return items
+
+
+def summarize_challenge(state: dict[str, Any]) -> dict[str, int]:
+    queue = state.get("queue") or []
+    results = state.get("results") or []
+    attempts = state.get("attempts") or []
+    return {
+        "total": len(queue),
+        "completed": len(results),
+        "first_try_correct": sum(
+            1 for item in results if item.get("first_try")
+        ),
+        "attempts": len(attempts),
+    }
+
+
+def build_challenge_header_html(state: dict[str, Any]) -> str:
+    queue = state.get("queue") or []
+    results = state.get("results") or []
+    index = int(state.get("index") or 0)
+    completed = bool(state.get("completed"))
+    completed_count = len(results)
+    total = len(queue)
+
+    stage_blocks = []
+    for position, item in enumerate(queue):
+        if position < completed_count:
+            background = "rgba(34,197,94,.16)"
+            border = "#22c55e"
+            icon = "✓"
+            status = "已通关"
+            opacity = "1"
+        elif position == index and not completed:
+            background = "rgba(59,130,246,.16)"
+            border = "#3b82f6"
+            icon = str(position + 1)
+            status = "当前关"
+            opacity = "1"
+        else:
+            background = "rgba(148,163,184,.10)"
+            border = "rgba(148,163,184,.35)"
+            icon = str(position + 1)
+            status = "待完成"
+            opacity = ".68"
+        display_id = html.escape(str(item.get("display_id") or "未编号"))
+        stage_blocks.append(
+            '<div style="display:flex;flex-direction:column;align-items:center;'
+            f"gap:6px;min-width:0;opacity:{opacity};\">"
+            '<div style="display:flex;align-items:center;justify-content:center;'
+            "width:40px;height:40px;border-radius:50%;font-weight:800;"
+            f"font-family:system-ui,sans-serif;background:{background};"
+            f'border:2px solid {border};">{icon}</div>'
+            '<span style="font-size:.78rem;font-weight:700;white-space:nowrap;">'
+            f"{display_id}</span>"
+            '<span style="font-size:.70rem;opacity:.68;white-space:nowrap;">'
+            f"{status}</span>"
+            "</div>"
+        )
+
+    title = "今日复习闯关 · 本轮完成" if completed else "今日复习闯关"
+    subtitle = (
+        "本轮通关记录已保存到错题库与重做历史"
+        if completed
+        else "按历史错因频次自动组题，一关一关完成原题重做"
+    )
+    return (
+        '<div style="border:1px solid rgba(99,102,241,.28);border-radius:18px;'
+        "padding:20px 22px;background:linear-gradient(135deg,"
+        "rgba(37,99,235,.14),rgba(124,58,237,.10),rgba(20,184,166,.10));"
+        "box-shadow:0 10px 28px rgba(30,64,175,.08);"
+        'font-family:system-ui,sans-serif;">'
+        '<div style="display:flex;align-items:flex-start;justify-content:'
+        'space-between;gap:16px;flex-wrap:wrap;margin-bottom:16px;">'
+        "<div>"
+        '<div style="font-size:.72rem;letter-spacing:.12em;opacity:.58;'
+        'font-weight:800;">TODAY REVIEW CHALLENGE</div>'
+        '<div style="font-size:1.45rem;font-weight:800;margin-top:3px;">'
+        f"{title}</div>"
+        '<div style="font-size:.85rem;opacity:.72;margin-top:4px;">'
+        f"{subtitle}</div>"
+        "</div>"
+        '<div style="padding:6px 12px;border-radius:999px;'
+        "background:rgba(255,255,255,.55);"
+        "border:1px solid rgba(99,102,241,.18);"
+        'font-size:.82rem;font-weight:700;">'
+        f"已完成 {completed_count} / {total}</div>"
+        "</div>"
+        '<div style="display:grid;'
+        f"grid-template-columns:repeat({max(total, 1)},minmax(0,1fr));"
+        'gap:10px;align-items:start;">'
+        + "".join(stage_blocks)
+        + "</div>"
+        "</div>"
+    )
+

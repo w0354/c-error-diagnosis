@@ -20,6 +20,11 @@ from practice_templates import (
 )
 from record_search import filter_records_by_query
 from redo_review import review_redo
+from review_challenge import (
+    build_challenge_header_html,
+    build_review_queue,
+    summarize_challenge,
+)
 from supabase_store import (
     SupabaseError,
     find_record,
@@ -370,6 +375,10 @@ def render_redo_verifier(record, record_uuid: str, owner_code: str) -> None:
             st.write("**原因：** " + saved["reason"])
         if saved.get("suggestion"):
             st.write("**下一步：** " + saved["suggestion"])
+        compiler_errors = (saved.get("compiler") or {}).get("errors") or []
+        if compiler_errors:
+            st.markdown("**编译器错误：**")
+            st.code("\n".join(str(item) for item in compiler_errors[:8]), language="text")
         with st.expander("查看同类题答案（提交后）"):
             st.write(answer_text or "无")
         submitted_code = str(saved.get("submitted_code") or "").strip()
@@ -442,6 +451,10 @@ def render_original_redo(record, record_uuid: str, owner_code: str) -> None:
             st.write("**原因：** " + saved["reason"])
         if saved.get("suggestion"):
             st.write("**下一步：** " + saved["suggestion"])
+        compiler_errors = (saved.get("compiler") or {}).get("errors") or []
+        if compiler_errors:
+            st.markdown("**编译器错误：**")
+            st.code("\n".join(str(item) for item in compiler_errors[:8]), language="text")
         submitted_code = str(saved.get("submitted_code") or "").strip()
         if submitted_code and correct_code:
             render_submitted_comparison(submitted_code, correct_code)
@@ -485,6 +498,250 @@ def render_redo_history(record_uuid: str, owner_code: str, record) -> None:
                 else:
                     st.markdown("**本次提交代码**")
                     st.code(attempt["submitted_code"], language="c")
+
+
+def render_review_challenge(review_dataframe, owner_code: str) -> None:
+    state_key = f"review_challenge_{owner_code}"
+    state = st.session_state.get(state_key)
+    if state is None:
+        with st.container(border=True):
+            eligible = build_review_queue(review_dataframe)
+            if not eligible:
+                st.info(
+                    "当前没有同时包含原题代码和正确代码的待重做记录，"
+                    "暂时不能开始今日复习闯关。"
+                )
+                return
+            st.html(
+                build_challenge_header_html(
+                    {
+                        "queue": eligible,
+                        "results": [],
+                        "index": 0,
+                        "completed": False,
+                    }
+                )
+            )
+            if st.button(
+                "开始今日复习闯关",
+                key=f"start_review_challenge_{owner_code}",
+                type="primary",
+                use_container_width=True,
+            ):
+                st.session_state[state_key] = {
+                    "queue": eligible,
+                    "index": 0,
+                    "results": [],
+                    "attempts": [],
+                    "current_attempts": 0,
+                    "last_feedback": None,
+                    "persistence_warning": "",
+                    "completed": False,
+                    "just_passed": "",
+                }
+                st.rerun()
+        return
+
+    queue = state.get("queue") or []
+    if not queue:
+        del st.session_state[state_key]
+        st.rerun()
+    st.html(build_challenge_header_html(state))
+
+    if state.get("completed"):
+        summary = summarize_challenge(state)
+        st.success("本轮今日复习闯关完成。")
+        summary1, summary2, summary3 = st.columns(3)
+        summary1.metric("完成题目", f"{summary['completed']}/{summary['total']}")
+        summary2.metric("首轮通过", f"{summary['first_try_correct']}/{summary['completed']}")
+        summary3.metric("总提交次数", summary["attempts"])
+        for result in state.get("results") or []:
+            label = (
+                f"{result['display_id']}：首次提交通过"
+                if result.get("first_try")
+                else f"{result['display_id']}：第 {result.get('attempts', 1)} 次提交通过"
+            )
+            st.write("- " + label)
+        action1, action2 = st.columns(2)
+        if action1.button(
+            "重新选择今日复习题",
+            key=f"restart_review_challenge_{owner_code}",
+        ):
+            del st.session_state[state_key]
+            st.rerun()
+        if action2.button("结束本轮", key=f"close_review_challenge_{owner_code}"):
+            del st.session_state[state_key]
+            st.rerun()
+        return
+
+    if state.get("just_passed"):
+        st.success(
+            f"上一关 {state['just_passed']} 已通过，自动进入下一关。"
+        )
+
+    index = int(state.get("index") or 0)
+    item = queue[index]
+    total = len(queue)
+    st.progress(
+        index / total,
+        text=f"第 {index + 1} / {total} 题",
+    )
+    st.html(
+        '<div style="display:flex;align-items:center;justify-content:'
+        'space-between;gap:12px;flex-wrap:wrap;padding:13px 16px;'
+        "margin:8px 0 14px;border:1px solid rgba(59,130,246,.28);"
+        "border-radius:12px;background:rgba(59,130,246,.06);"
+        'font-family:system-ui,sans-serif;">'
+        '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">'
+        '<span style="padding:4px 10px;border-radius:999px;background:#2563eb;'
+        'color:white;font-size:.78rem;font-weight:800;">'
+        f"第 {index + 1} 关</span>"
+        '<span style="font-size:1rem;font-weight:800;">'
+        f"{item['display_id']}</span>"
+        '<span style="font-size:.82rem;opacity:.68;">'
+        f"{item['category']} · {item['knowledge']}</span>"
+        "</div>"
+        '<span style="font-size:.78rem;opacity:.62;">'
+        f"本轮共 {total} 关</span>"
+        "</div>"
+    )
+    if item.get("problem_text"):
+        st.markdown("**题目要求**")
+        st.write(item["problem_text"])
+    st.markdown("**原题代码**")
+    st.code(item["student_code"], language="c")
+
+    feedback = state.get("last_feedback")
+    if feedback:
+        verdict = str(feedback.get("verdict") or "未知")
+        if verdict == "错误":
+            st.error(f"本关暂未通过 · {verdict}")
+        else:
+            st.warning(f"本关暂未通过 · {verdict}")
+        if feedback.get("reason"):
+            st.markdown("**原因：** " + str(feedback["reason"]))
+        if feedback.get("suggestion"):
+            st.markdown("**下一步：** " + str(feedback["suggestion"]))
+        compiler_errors = (feedback.get("compiler") or {}).get("errors") or []
+        if compiler_errors:
+            st.markdown("**编译器错误：**")
+            st.code("\n".join(str(item) for item in compiler_errors[:8]), language="text")
+    if state.get("persistence_warning"):
+        st.warning("重做复核完成，但历史记录写入失败：" + state["persistence_warning"])
+
+    attempt_number = int(state.get("current_attempts") or 0)
+    safe_uuid = str(item.get("uuid") or "record")
+    form_key = (
+        f"review_challenge_form_{owner_code}_{safe_uuid}_{index}_{attempt_number}"
+    )
+    code_key = (
+        f"review_challenge_code_{owner_code}_{safe_uuid}_{index}_{attempt_number}"
+    )
+    with st.form(form_key):
+        redo_code = st.text_area(
+            "写下你的通关代码",
+            key=code_key,
+            height=260,
+            placeholder="输入修复后的完整 C 程序，提交后由编译器与复核流程判断是否通关。",
+        )
+        submitted = st.form_submit_button(
+            "提交通关代码",
+            type="primary",
+        )
+
+    if st.button("退出本轮", key=f"exit_review_challenge_{owner_code}"):
+        del st.session_state[state_key]
+        st.rerun()
+
+    if submitted:
+        if not str(redo_code or "").strip():
+            st.error("请先输入修改后的代码。")
+        else:
+            try:
+                with st.spinner("正在编译并复核通关代码，请稍候……"):
+                    try:
+                        result = review_redo(
+                            same_type_code=item["student_code"],
+                            redo_code=redo_code,
+                            correct_code=item["correct_code"],
+                            problem_text=item.get("problem_text", ""),
+                            mode="original",
+                        )
+                    except DiagnosisError as exc:
+                        state["current_attempts"] = attempt_number + 1
+                        state["last_feedback"] = {
+                            "verdict": "不能确定",
+                            "reason": "复核服务暂时不可用：" + str(exc),
+                            "suggestion": "请检查网络后再次点击“提交通关代码”。",
+                            "compiler": {"errors": []},
+                        }
+                        state["persistence_warning"] = ""
+                        st.session_state[state_key] = state
+                        st.rerun()
+                was_first_try = attempt_number == 0
+                state["attempts"].append(
+                    {
+                        "display_id": item["display_id"],
+                        "verdict": result.get("verdict", ""),
+                        "submitted_code": redo_code,
+                    }
+                )
+                state["current_attempts"] = attempt_number + 1
+                persistence_warning = ""
+                try:
+                    insert_redo_attempt(
+                        record_uuid=item["uuid"],
+                        owner_code=owner_code,
+                        mode="original",
+                        submitted_code=redo_code,
+                        compiler_status=result["compiler"].get("status", ""),
+                        verdict=result["verdict"],
+                        reason=result.get("reason", ""),
+                        suggestion=result.get("suggestion", ""),
+                        timeout=10,
+                    )
+                except SupabaseError as exc:
+                    persistence_warning = str(exc)
+
+                if result.get("verdict") == "正确":
+                    try:
+                        update_redo(
+                            item["uuid"],
+                            owner_code=owner_code,
+                            timeout=10,
+                        )
+                    except SupabaseError as exc:
+                        state["last_feedback"] = result
+                        state["persistence_warning"] = str(exc)
+                        st.session_state[state_key] = state
+                        st.rerun()
+                    state["results"].append(
+                        {
+                            "display_id": item["display_id"],
+                            "first_try": was_first_try,
+                            "attempts": attempt_number + 1,
+                        }
+                    )
+                    state["index"] = index + 1
+                    state["current_attempts"] = 0
+                    state["last_feedback"] = None
+                    state["persistence_warning"] = ""
+                    state["just_passed"] = item["display_id"]
+                    if state["index"] >= total:
+                        state["completed"] = True
+                    st.session_state[state_key] = state
+                    fetch_records.clear()
+                    st.rerun()
+
+                state["last_feedback"] = result
+                state["persistence_warning"] = persistence_warning
+                st.session_state[state_key] = state
+                st.rerun()
+            except Exception as exc:
+                st.error(
+                    "提交处理失败，本次代码没有丢失。请稍后重试。"
+                    f"错误信息：{exc}"
+                )
 
 
 def render_result(raw_text: str) -> tuple[dict | None, bool, list[str]]:
@@ -1040,138 +1297,143 @@ with tab_records:
         dataframe.loc[dataframe["它判的类别"].isin(CATS), "它判的类别"].nunique(),
     )
 
-    st.subheader("今日复习")
     pending = dataframe[dataframe["重做结果"] == "未重做"].copy()
     frequencies = dataframe.loc[dataframe["它判的类别"].isin(CATS), "它判的类别"].value_counts()
     pending["优先级"] = pending["它判的类别"].map(frequencies).fillna(0)
     review = pending.sort_values("优先级", ascending=False).head(3)
-    if review.empty:
-        st.info("当前没有待重做题目。")
+    challenge_state_key = f"review_challenge_{learner_code}"
+    if challenge_state_key in st.session_state:
+        render_review_challenge(review, learner_code)
     else:
+        st.subheader("今日复习")
+        if review.empty:
+            st.info("当前没有待重做题目。")
+        else:
+            st.dataframe(
+                review[["显示编号", "它判的类别", "知识点"]],
+                width="stretch",
+                hide_index=True,
+            )
+        render_review_challenge(review, learner_code)
+
+        search_query = st.text_input(
+            "搜索错题",
+            placeholder="输入编号、代码、报错、类别或知识点",
+        )
+        category = st.selectbox(
+            "按类别筛选",
+            ["全部"] + sorted(dataframe.loc[dataframe["它判的类别"].isin(CATS), "它判的类别"].unique()),
+        )
+        filtered = dataframe if category == "全部" else dataframe[dataframe["它判的类别"] == category]
+        only_pending = st.checkbox("只看原题未重做")
+        if only_pending:
+            filtered = filtered[filtered["重做结果"] == "未重做"]
+        filtered = filter_records_by_query(filtered, search_query)
+
         st.dataframe(
-            review[["显示编号", "它判的类别", "知识点"]],
+            filtered[["显示编号", "日期", "它判的类别", "知识点", "重做结果", "来源"]],
             width="stretch",
             hide_index=True,
         )
 
-    search_query = st.text_input(
-        "搜索错题",
-        placeholder="输入编号、代码、报错、类别或知识点",
-    )
-    category = st.selectbox(
-        "按类别筛选",
-        ["全部"] + sorted(dataframe.loc[dataframe["它判的类别"].isin(CATS), "它判的类别"].unique()),
-    )
-    filtered = dataframe if category == "全部" else dataframe[dataframe["它判的类别"] == category]
-    only_pending = st.checkbox("只看原题未重做")
-    if only_pending:
-        filtered = filtered[filtered["重做结果"] == "未重做"]
-    filtered = filter_records_by_query(filtered, search_query)
+        if filtered.empty:
+            st.info("当前筛选条件下没有记录。")
+        else:
+            def record_label(index: int) -> str:
+                row = filtered.loc[index]
+                return f"{row.get('显示编号', '无编号')}｜{row.get('它判的类别', '')}"
 
-    st.dataframe(
-        filtered[["显示编号", "日期", "它判的类别", "知识点", "重做结果", "来源"]],
-        width="stretch",
-        hide_index=True,
-    )
+            selected_index = st.selectbox("查看一条记录", filtered.index, format_func=record_label)
+            record = filtered.loc[selected_index]
+            display_id = str(record.get("显示编号", "")).strip()
+            record_uuid = str(record.get("数据库ID", "")).strip()
+            student_code = str(record.get("student_code", "")).strip()
+            problem_text = str(record.get("problem_text", "")).strip()
+            practice_code = str(record.get("practice_code", "")).strip()
+            practice_answer = str(record.get("practice_answer", "")).strip()
+            practice_correct_code = str(record.get("practice_correct_code", "")).strip()
+            practice_scenario = str(record.get("practice_scenario", "")).strip()
+            correct_code = str(record.get("correct_code", "")).strip()
+            explanation = str(record.get("explanation", "")).strip()
 
-    if filtered.empty:
-        st.info("当前筛选条件下没有记录。")
-    else:
-        def record_label(index: int) -> str:
-            row = filtered.loc[index]
-            return f"{row.get('显示编号', '无编号')}｜{row.get('它判的类别', '')}"
+            with st.container(border=True):
+                st.subheader(record_label(selected_index))
+                st.caption(f"记录编号：{display_id}")
+                safe_file_id = re.sub(
+                    r"[^\w\u4e00-\u9fff-]+", "_", display_id
+                ).strip("_") or "record"
+                st.download_button(
+                    "导出学习单（HTML）",
+                    data=build_learning_sheet(record),
+                    file_name=f"C语言错题学习单_{safe_file_id}.html",
+                    mime="text/html",
+                    key=f"download_learning_sheet_{record_uuid or selected_index}",
+                )
+                qa = quality_status(display_id)
+                if qa:
+                    if qa["status"].startswith("通过"):
+                        st.success(f"质量审查：{qa['status']}")
+                    else:
+                        st.warning(f"质量审查：{qa['status']}")
+                    with st.expander("查看质量审查详情"):
+                        st.write(f"同类题编译：{qa['compile'] or '未审计'}")
+                        st.write(f"同类题错误复现：{qa['reproduced'] or '未验证'}")
+                        if qa["problems"]:
+                            st.write("问题：" + qa["problems"])
+                detail_tab, original_tab, practice_tab = st.tabs(
+                    ["记录内容", "原题重做", "同类题练习"]
+                )
+                with detail_tab:
+                    if student_code:
+                        st.markdown("**原始代码**")
+                        st.code(student_code, language="c")
+                    else:
+                        st.info("这条历史记录没有保存原始代码文本。")
+                    if problem_text:
+                        with st.expander("题目要求与样例"):
+                            st.write(problem_text)
+                    if correct_code:
+                        with st.expander("正确代码"):
+                            st.code(correct_code, language="c")
+                    if explanation:
+                        with st.expander("逐行说明"):
+                            st.write(explanation)
 
-        selected_index = st.selectbox("查看一条记录", filtered.index, format_func=record_label)
-        record = filtered.loc[selected_index]
-        display_id = str(record.get("显示编号", "")).strip()
-        record_uuid = str(record.get("数据库ID", "")).strip()
-        student_code = str(record.get("student_code", "")).strip()
-        problem_text = str(record.get("problem_text", "")).strip()
-        practice_code = str(record.get("practice_code", "")).strip()
-        practice_answer = str(record.get("practice_answer", "")).strip()
-        practice_correct_code = str(record.get("practice_correct_code", "")).strip()
-        practice_scenario = str(record.get("practice_scenario", "")).strip()
-        correct_code = str(record.get("correct_code", "")).strip()
-        explanation = str(record.get("explanation", "")).strip()
-
-        with st.container(border=True):
-            st.subheader(record_label(selected_index))
-            st.caption(f"记录编号：{display_id}")
-            safe_file_id = re.sub(
-                r"[^\w\u4e00-\u9fff-]+", "_", display_id
-            ).strip("_") or "record"
-            st.download_button(
-                "导出学习单（HTML）",
-                data=build_learning_sheet(record),
-                file_name=f"C语言错题学习单_{safe_file_id}.html",
-                mime="text/html",
-                key=f"download_learning_sheet_{record_uuid or selected_index}",
-            )
-            qa = quality_status(display_id)
-            if qa:
-                if qa["status"].startswith("通过"):
-                    st.success(f"质量审查：{qa['status']}")
-                else:
-                    st.warning(f"质量审查：{qa['status']}")
-                with st.expander("查看质量审查详情"):
-                    st.write(f"同类题编译：{qa['compile'] or '未审计'}")
-                    st.write(f"同类题错误复现：{qa['reproduced'] or '未验证'}")
-                    if qa["problems"]:
-                        st.write("问题：" + qa["problems"])
-            detail_tab, original_tab, practice_tab = st.tabs(
-                ["记录内容", "原题重做", "同类题练习"]
-            )
-            with detail_tab:
-                if student_code:
-                    st.markdown("**原始代码**")
-                    st.code(student_code, language="c")
-                else:
-                    st.info("这条历史记录没有保存原始代码文本。")
-                if problem_text:
-                    with st.expander("题目要求与样例"):
+                with original_tab:
+                    st.caption("重做你原来错的题。只有原题重做通过，才更新原题重做状态。")
+                    if student_code:
+                        st.markdown("**原题代码**")
+                        st.code(student_code, language="c")
+                    if problem_text:
+                        st.markdown("**题目要求**")
                         st.write(problem_text)
-                if correct_code:
-                    with st.expander("正确代码"):
-                        st.code(correct_code, language="c")
-                if explanation:
-                    with st.expander("逐行说明"):
-                        st.write(explanation)
+                    if student_code and correct_code:
+                        render_original_redo(record, record_uuid, learner_code)
+                    elif not (student_code and correct_code):
+                        st.info("这条历史记录缺少原题代码或正确代码，不能自动验证原题重做。")
+                        if st.button("手动标记为已重做"):
+                            try:
+                                changed = mark_done(record_uuid, owner_code=learner_code)
+                                if changed:
+                                    st.success("已在 Supabase 中标记为已重做。")
+                                    fetch_records.clear()
+                                    st.rerun()
+                                else:
+                                    st.warning("没有找到可更新的记录。")
+                            except SupabaseError as exc:
+                                st.error(str(exc))
 
-            with original_tab:
-                st.caption("重做你原来错的题。只有原题重做通过，才更新原题重做状态。")
-                if student_code:
-                    st.markdown("**原题代码**")
-                    st.code(student_code, language="c")
-                if problem_text:
-                    st.markdown("**题目要求**")
-                    st.write(problem_text)
-                if student_code and correct_code:
-                    render_original_redo(record, record_uuid, learner_code)
-                elif not (student_code and correct_code):
-                    st.info("这条历史记录缺少原题代码或正确代码，不能自动验证原题重做。")
-                    if st.button("手动标记为已重做"):
-                        try:
-                            changed = mark_done(record_uuid, owner_code=learner_code)
-                            if changed:
-                                st.success("已在 Supabase 中标记为已重做。")
-                                fetch_records.clear()
-                                st.rerun()
-                            else:
-                                st.warning("没有找到可更新的记录。")
-                        except SupabaseError as exc:
-                            st.error(str(exc))
-
-            with practice_tab:
-                if not practice_code:
-                    st.info("这条记录没有同类题练习。")
-                else:
-                    if practice_scenario:
-                        st.markdown("**题目情景**")
-                        st.write(practice_scenario)
-                    st.markdown("**同类题代码**")
-                    st.code(practice_code, language="c")
-                    render_redo_verifier(record, record_uuid, learner_code)
-            render_redo_history(record_uuid, learner_code, record)
+                with practice_tab:
+                    if not practice_code:
+                        st.info("这条记录没有同类题练习。")
+                    else:
+                        if practice_scenario:
+                            st.markdown("**题目情景**")
+                            st.write(practice_scenario)
+                        st.markdown("**同类题代码**")
+                        st.code(practice_code, language="c")
+                        render_redo_verifier(record, record_uuid, learner_code)
+                render_redo_history(record_uuid, learner_code, record)
 
 with tab_templates:
     st.subheader("受控同类题模板库")

@@ -73,12 +73,16 @@ def _call_model(messages: list[dict]) -> str:
     )
     try:
         with urllib.request.urlopen(request, timeout=120) as response:
-            payload = json.loads(response.read().decode("utf-8"))
+            raw = response.read().decode("utf-8")
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", errors="replace")[:500]
         raise DiagnosisError(f"重做复核请求失败（HTTP {exc.code}）：{detail}") from exc
-    except (urllib.error.URLError, TimeoutError) as exc:
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
         raise DiagnosisError("无法连接 DeepSeek 进行重做复核。") from exc
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise DiagnosisError("重做复核返回内容不是有效 JSON，请稍后重试。") from exc
     try:
         content = payload["choices"][0]["message"]["content"]
     except (KeyError, IndexError, TypeError) as exc:
@@ -109,11 +113,18 @@ def review_redo(
             "reason": "当前环境无法调用 C 编译器，不能完成重做验证。",
         }
     if not compiler.get("success"):
+        errors = compiler.get("errors") or []
+        first_error = str(errors[0]).strip() if errors else ""
+        suggestion = (
+            "先根据下方编译器错误修复语法或类型问题，再重新提交。"
+            + (f" 优先检查：{first_error}" if first_error else "")
+        )
         return {
             "verdict": "错误",
             "compiler": compiler,
             "raw": "",
             "reason": "重做代码没有通过编译。",
+            "suggestion": suggestion,
         }
 
     task_label = "原题代码" if mode == "original" else "同类题代码"
