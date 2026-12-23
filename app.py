@@ -26,6 +26,7 @@ _LOCAL_MODULE_ORDER = (
     "knowledge_mastery",
     "review_scheduler",
     "review_challenge",
+    "study_planner",
     "code_diff",
     "learning_sheet",
     "record_search",
@@ -82,7 +83,20 @@ from practice_templates import (
 )
 from record_search import filter_records_by_query
 from redo_review import review_redo
-from knowledge_mastery import build_mastery_summary, select_targeted_review
+from knowledge_mastery import (
+    KNOWLEDGE_NAMES,
+    build_mastery_summary,
+    select_targeted_review,
+)
+from study_planner import (
+    OBJECTIVE_PASS_RATIO,
+    OBJECTIVE_QUIZ_SIZE,
+    SCHEMA_VERSION,
+    build_study_plan,
+    parse_learning_goal,
+    summarize_objective_results,
+    sync_study_plan,
+)
 from review_challenge import (
     build_challenge_header_html,
     build_review_queue,
@@ -1091,6 +1105,28 @@ def _new_mixed_quiz_state(
     }
 
 
+def _record_plan_objective_result(
+    quiz_state: dict,
+    questions: list[dict],
+    results: list[dict],
+) -> None:
+    context = quiz_state.get("plan_context") or {}
+    plan_state_key = str(context.get("state_key") or "").strip()
+    task_id = str(context.get("task_id") or "").strip()
+    if not plan_state_key or not task_id:
+        return
+    plan = st.session_state.get(plan_state_key)
+    if not plan:
+        return
+    summary = summarize_objective_results(questions, results)
+    for day_obj in plan.get("days") or []:
+        for task in day_obj.get("tasks") or []:
+            if str(task.get("id") or "") == task_id:
+                task["objective_results"] = summary
+                st.session_state[plan_state_key] = plan
+                return
+
+
 def render_mixed_quiz_cover(
     schedule: list[dict],
     mastery_summary: list[dict],
@@ -1290,6 +1326,11 @@ def render_mixed_quiz_page(
                         st.session_state[state_key] = state
                         st.rerun()
                     results = grade_mixed_quiz(questions, saved_answers)
+                    _record_plan_objective_result(
+                        state,
+                        questions,
+                        results,
+                    )
                     anchor_summaries = build_quiz_anchor_summaries(
                         questions,
                         results,
@@ -1434,6 +1475,385 @@ def render_mixed_quiz_page(
         ):
             del st.session_state[state_key]
             st.rerun()
+
+
+def _start_study_plan_task(
+    plan: dict,
+    task: dict,
+    schedule: list[dict],
+    mastery_summary: list[dict],
+    owner_code: str,
+) -> None:
+    plan_state_key = f"study_plan_{owner_code}"
+    kind = str(task.get("kind") or "").strip()
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    if kind == "mixed_quiz":
+        quiz_size = int(task.get("quiz_size") or 6)
+        questions = build_mixed_quiz(
+            schedule,
+            mastery_summary,
+            size=quiz_size,
+            allowed_knowledge_codes=set(task.get("knowledge_codes") or []),
+        )
+        if not questions:
+            st.warning(
+                "当前目标知识点下没有足够的可组题记录，暂时无法启动这个任务。"
+            )
+            return
+        anchor_uuids: list[str] = []
+        anchor_ids: list[str] = []
+        for question in questions:
+            anchor_uuid = str(question.get("anchor_uuid") or "").strip()
+            if anchor_uuid and anchor_uuid not in anchor_uuids:
+                anchor_uuids.append(anchor_uuid)
+                anchor_ids.append(
+                    str(question.get("anchor_display_id") or "").strip()
+                )
+        if not anchor_uuids:
+            st.warning("本次小测没有找到可回写的关联记录，暂时不能启动。")
+            return
+        task["record_uuids"] = anchor_uuids
+        task["record_display_ids"] = anchor_ids
+        task["started_at"] = now_iso
+        task["completed_record_uuids"] = []
+        task["progress"] = ""
+        task["status"] = "进行中"
+        st.session_state[plan_state_key] = plan
+        quiz_state = _new_mixed_quiz_state(
+            owner_code,
+            questions,
+        )
+        quiz_state["plan_context"] = {
+            "state_key": plan_state_key,
+            "task_id": task.get("id", ""),
+            "day": task.get("day"),
+        }
+        st.session_state[f"mixed_quiz_{owner_code}"] = quiz_state
+        st.rerun()
+        return
+
+    if kind not in {"due_review", "targeted_review"}:
+        st.warning("这个任务类型暂时无法启动。")
+        return
+
+    schedule_by_uuid = {
+        str(row.get("uuid") or "").strip(): row for row in schedule
+    }
+    completed_uuids = {
+        str(item).strip()
+        for item in (task.get("completed_record_uuids") or [])
+        if str(item).strip()
+    }
+    remaining_uuids = [
+        str(item).strip()
+        for item in (task.get("record_uuids") or [])
+        if str(item).strip() and str(item).strip() not in completed_uuids
+    ]
+    rows = [
+        schedule_by_uuid[record_uuid]
+        for record_uuid in remaining_uuids
+        if record_uuid in schedule_by_uuid
+    ]
+    if not rows:
+        st.warning("这个任务剩余记录缺少可练习的数据，无法继续。")
+        return
+    review_dataframe = schedule_rows_to_review_dataframe(rows)
+    queue = build_review_queue(review_dataframe)
+    if not queue:
+        st.warning("这个任务剩余记录缺少原题或正确代码，无法启动。")
+        return
+
+    if not task.get("started_at"):
+        task["started_at"] = now_iso
+    task["status"] = "进行中"
+    st.session_state[plan_state_key] = plan
+    state = {
+        "queue": queue,
+        "index": 0,
+        "results": [],
+        "attempts": [],
+        "current_attempts": 0,
+        "last_feedback": None,
+        "persistence_warning": "",
+        "completed": False,
+        "just_passed": "",
+        "title": str(task.get("title") or "学习计划任务"),
+        "subtitle": "来自目标学习计划｜" + str(plan.get("mode_label") or ""),
+        "restart_label": "返回学习计划",
+        "theme": "blue" if kind == "due_review" else "amber",
+    }
+    active_state_key = (
+        f"review_challenge_{owner_code}"
+        if kind == "due_review"
+        else f"targeted_review_{owner_code}"
+    )
+    st.session_state[active_state_key] = state
+    st.rerun()
+
+
+def render_study_plan_section(
+    schedule: list[dict],
+    mastery_summary: list[dict],
+    redo_attempts: list[dict],
+    owner_code: str,
+) -> None:
+    state_key = f"study_plan_{owner_code}"
+    plan = st.session_state.get(state_key)
+    if plan and int(plan.get("schema_version") or 0) < SCHEMA_VERSION:
+        del st.session_state[state_key]
+        st.rerun()
+    if plan:
+        plan = sync_study_plan(
+            plan,
+            schedule,
+            mastery_summary,
+            redo_attempts,
+        )
+        st.session_state[state_key] = plan
+
+    with st.container(border=True):
+        st.html(
+            '<div style="border:1px solid rgba(139,92,246,.36);border-radius:18px;'
+            "padding:20px 22px;background:linear-gradient(135deg,"
+            "rgba(139,92,246,.16),rgba(59,130,246,.08),rgba(168,85,247,.06));"
+            'font-family:system-ui,sans-serif;">'
+            '<div style="font-size:.72rem;letter-spacing:.12em;opacity:.62;'
+            'font-weight:800;">GOAL-DRIVEN STUDY PLAN</div>'
+            '<div style="font-size:1.35rem;font-weight:800;margin-top:3px;">'
+            "目标学习计划</div>"
+            '<div style="font-size:.84rem;opacity:.74;margin-top:4px;">'
+            "输入目标 → 自动排期 → 进入真实复习模块 → 按真实结果动态调整</div>"
+            "</div>"
+        )
+
+        if not plan:
+            st.caption(
+                "读取你现在已有的错题、掌握度、到期记录和受控模板库，"
+                "生成多天任务。计划保存在当前浏览器会话中，刷新页面会清空；"
+                "云端多端同步为后续扩展。学习目标只识别知识点，实际天数以"
+                "“计划天数”控件为准。"
+            )
+            with st.form("study_plan_goal_form"):
+                goal_text = st.text_input(
+                    "学习目标",
+                    placeholder="例如：K12/K13 指针、K11 变量未初始化",
+                    key="study_plan_goal_text",
+                )
+                days_col, select_col = st.columns([1, 2])
+                planned_days = days_col.number_input(
+                    "计划天数（以此为准）",
+                    min_value=1,
+                    max_value=7,
+                    value=3,
+                    step=1,
+                    key="study_plan_days",
+                )
+                knowledge_options = [
+                    f"{code}｜{name}"
+                    for code, name in KNOWLEDGE_NAMES.items()
+                ]
+                selected_labels = select_col.multiselect(
+                    "目标知识点（可选；不选则从目标文字识别）",
+                    options=knowledge_options,
+                    key="study_plan_knowledge_select",
+                )
+                submitted = st.form_submit_button(
+                    "生成学习计划",
+                    type="primary",
+                    use_container_width=True,
+                )
+            if submitted:
+                parsed = parse_learning_goal(goal_text)
+                parsed_days = parsed.get("days")
+                days = int(planned_days)
+                selected_codes = [
+                    str(item).strip()[:3] for item in selected_labels
+                ]
+                target_codes = (
+                    selected_codes
+                    or list(parsed.get("knowledge_codes") or [])
+                )
+                if not target_codes:
+                    st.error(
+                        "没有识别到目标知识点：请写 K01–K15 编号或知识点名称，"
+                        "也可以在上方手动选择。"
+                    )
+                else:
+                    plan = build_study_plan(
+                        days,
+                        target_codes,
+                        schedule,
+                        mastery_summary,
+                        redo_attempts,
+                    )
+                    plan["day_notice"] = (
+                        f"已按计划天数的 {days} 天生成；"
+                        f"目标文字里的“{parsed_days} 天”不作为天数。"
+                        if parsed_days and int(parsed_days) != days
+                        else ""
+                    )
+                    st.session_state[state_key] = plan
+                    st.rerun()
+            return
+
+        profile = plan.get("profile") or {}
+        days_list = plan.get("days") or []
+        all_tasks = [
+            task
+            for day_obj in days_list
+            for task in (day_obj.get("tasks") or [])
+        ]
+        completed_tasks = sum(
+            1 for task in all_tasks if task.get("status") == "已完成"
+        )
+        summary_col, reset_col = st.columns([4, 1])
+        with summary_col:
+            st.markdown(
+                "**目标：** "
+                + "、".join(
+                    plan.get("target_labels") or plan.get("target_codes") or []
+                )
+            )
+            st.caption(
+                f"计划 {plan.get('days_total')} 天　·　"
+                f"当前策略：{plan.get('mode_label') or profile.get('label', '')}　·　"
+                f"已完成 {completed_tasks}/{len(all_tasks)} 个任务"
+            )
+        with reset_col:
+            if st.button(
+                "重新制定",
+                key=f"reset_study_plan_{plan.get('plan_id')}",
+                use_container_width=True,
+            ):
+                del st.session_state[state_key]
+                st.rerun()
+
+        if plan.get("day_notice"):
+            st.caption(str(plan["day_notice"]))
+        if profile.get("reason"):
+            st.caption("策略说明：" + str(profile["reason"]))
+        adjustments = plan.get("adjustments") or []
+        if adjustments:
+            st.caption(
+                "最近调整：" + str(adjustments[-1].get("message") or "")
+            )
+        st.caption(
+            "计划保存在当前浏览器会话中，刷新页面会清空；"
+            "云端多端同步为后续扩展。"
+        )
+        st.caption(
+            f"过关规则：每日客观题 "
+            f"{OBJECTIVE_QUIZ_SIZE} 道，正确率达到 "
+            f"{int(OBJECTIVE_PASS_RATIO * 100)}%（即 "
+            f"{int(OBJECTIVE_QUIZ_SIZE * OBJECTIVE_PASS_RATIO)}/"
+            f"{OBJECTIVE_QUIZ_SIZE}）记为通过；"
+            "未通过会在次日安排速查和同类客观题，通过后才加入整码或综合小测。"
+        )
+
+        if not days_list:
+            st.info("当前计划没有天数。")
+            return
+        day_by_number = {
+            int(day_obj.get("day") or index + 1): day_obj
+            for index, day_obj in enumerate(days_list)
+        }
+        day_numbers = list(day_by_number.keys())
+
+        def day_label(day_number: int) -> str:
+            tasks = day_by_number[day_number].get("tasks") or []
+            if not tasks:
+                return f"Day {day_number} · 无任务"
+            done = sum(1 for task in tasks if task.get("status") == "已完成")
+            return f"Day {day_number} · {done}/{len(tasks)}"
+
+        default_day = next(
+            (
+                day_number
+                for day_number in day_numbers
+                if any(
+                    task.get("status") != "已完成"
+                    for task in (day_by_number[day_number].get("tasks") or [])
+                )
+            ),
+            day_numbers[-1],
+        )
+        selected_day = st.segmented_control(
+            "选择查看哪一天",
+            options=day_numbers,
+            selection_mode="single",
+            default=default_day,
+            format_func=day_label,
+            key=f"study_plan_day_{plan.get('plan_id')}",
+            label_visibility="collapsed",
+            width="stretch",
+            wrap=True,
+        )
+        if selected_day is None:
+            selected_day = default_day
+        selected_day_obj = day_by_number.get(int(selected_day)) or {}
+        tasks = selected_day_obj.get("tasks") or []
+        focus_labels = selected_day_obj.get("focus_labels") or []
+        day_heading = f"#### Day {selected_day}"
+        if focus_labels:
+            day_heading += "｜" + "、".join(focus_labels)
+        st.markdown(day_heading)
+        reinforce_codes = selected_day_obj.get("reinforce_codes") or []
+        if reinforce_codes:
+            st.caption(
+                "次日加固："
+                + "、".join(str(code) for code in reinforce_codes)
+                + "（上次客观题未通过，今天先速查和同类客观题）"
+            )
+        for card in selected_day_obj.get("knowledge_cards") or []:
+            if not isinstance(card, dict):
+                continue
+            with st.container(border=True):
+                st.markdown(
+                    f"**知识点速查｜{card.get('code', '')}｜"
+                    f"{card.get('name', '')}**"
+                )
+                for bullet in card.get("bullets") or []:
+                    st.markdown("- " + str(bullet))
+        if not tasks:
+            st.caption("当前没有可安排的可用任务。")
+            return
+        for task in tasks:
+            status = str(task.get("status") or "待完成")
+            status_icon = {
+                "已完成": "✅",
+                "进行中": "🔄",
+                "待完成": "⬜",
+            }.get(status, "⬜")
+            with st.container(border=True):
+                st.markdown(
+                    f"{status_icon} **{task.get('title', '')}**　·　{status}"
+                )
+                if task.get("description"):
+                    st.caption(str(task["description"]))
+                if task.get("reason"):
+                    st.caption("安排原因：" + str(task["reason"]))
+                if task.get("progress"):
+                    st.caption(str(task["progress"]))
+                if task.get("result_summary"):
+                    st.caption(str(task["result_summary"]))
+                if status != "已完成":
+                    button_label = "继续任务" if status == "进行中" else "开始任务"
+                    if st.button(
+                        button_label,
+                        key=(
+                            f"study_plan_start_{plan.get('plan_id')}_"
+                            f"{task.get('id')}"
+                        ),
+                        use_container_width=True,
+                    ):
+                        _start_study_plan_task(
+                            plan,
+                            task,
+                            schedule,
+                            mastery_summary,
+                            owner_code,
+                        )
 
 
 def render_result(raw_text: str) -> tuple[dict | None, bool, list[str]]:
@@ -2298,6 +2718,12 @@ with tab_records:
             render_targeted_review_section(schedule, learner_code)
         with quiz_card:
             render_mixed_quiz_cover(schedule, mastery_summary, learner_code)
+        render_study_plan_section(
+            schedule,
+            mastery_summary,
+            redo_attempts,
+            learner_code,
+        )
         missing_code_rows = [
             row
             for row in schedule

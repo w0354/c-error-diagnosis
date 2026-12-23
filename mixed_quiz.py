@@ -406,6 +406,7 @@ def _candidates_for_anchor(anchor: dict[str, Any]) -> list[dict[str, Any]]:
 def _rank_anchors(
     schedule: list[dict[str, Any]],
     mastery_summary: list[dict[str, Any]],
+    allowed_knowledge_codes: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     category_frequencies = Counter(
         str(row.get("category") or "").strip()
@@ -429,6 +430,11 @@ def _rank_anchors(
             or category not in CATS
             or knowledge_code not in KNOWLEDGE
             or not templates_for_category(category)
+        ):
+            continue
+        if (
+            allowed_knowledge_codes
+            and knowledge_code not in allowed_knowledge_codes
         ):
             continue
         mastery = mastery_by_code.get(knowledge_code) or {}
@@ -500,9 +506,14 @@ def build_mixed_quiz(
     mastery_summary: list[dict[str, Any]],
     *,
     size: int = QUIZ_SIZE,
+    allowed_knowledge_codes: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     size = max(1, min(int(size), QUIZ_SIZE + 4))
-    anchors = _rank_anchors(schedule, mastery_summary)
+    anchors = _rank_anchors(
+        schedule,
+        mastery_summary,
+        allowed_knowledge_codes,
+    )
     if not anchors:
         return []
     candidates_by_anchor = {
