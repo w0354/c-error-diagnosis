@@ -93,7 +93,7 @@ from supabase_store import (
     list_recent_redo_attempts,
     update_redo,
 )
-from validator import CATS, check
+from validator import CATS, SPECIAL_CATS, check
 from validator import parse as parse_sections
 
 
@@ -789,7 +789,7 @@ def render_review_challenge(
                     f"{html.escape(str(item.get('display_id') or ''))}</span>"
                     '<span style="opacity:.68;">'
                     f"{html.escape(str(item.get('category') or ''))}</span>"
-                    '<span style="opacity:.72;">'
+                    '<span style="opacity:.72;">推荐原因：'
                     f"{html.escape(str(item.get('review_reason') or '今日到期'))}"
                     f" · 连续通过 {int(item.get('streak') or 0)} 次</span>"
                     "</div>"
@@ -799,6 +799,11 @@ def render_review_challenge(
                 + "".join(preview_items)
                 + "</div>"
             )
+            if state_key_name is None:
+                st.caption(
+                    "推荐依据：按到期状态、上次结果、连续通过、错因历史频次和逾期天数排序；"
+                    "每天最多 3 题，优先覆盖不同错因。"
+                )
             if st.button(
                 start_label,
                 key=f"start_{namespace}_{owner_code}",
@@ -882,7 +887,7 @@ def render_review_challenge(
         '<span style="font-size:.82rem;opacity:.68;">'
         f"{item['category']} · {item['knowledge']}</span>"
         '<span style="font-size:.76rem;opacity:.72;">'
-        f"复习原因：{html.escape(str(item.get('review_reason') or '今日到期'))}"
+        f"推荐原因：{html.escape(str(item.get('review_reason') or '今日到期'))}"
         f" · 连续通过 {int(item.get('streak') or 0)} 次</span>"
         "</div>"
         '<span style="font-size:.78rem;opacity:.62;">'
@@ -1227,12 +1232,51 @@ def render_result(raw_text: str) -> tuple[dict | None, bool, list[str]]:
     return result, valid, problems
 
 
+def _compiler_error_brief(error_line: object) -> str:
+    text = re.sub(r"\s+", " ", str(error_line or "")).strip()
+    if not text:
+        return ""
+    match = re.search(
+        r"student_code\.c:(\d+):(?:(\d+):)?\s*(?:fatal\s+)?error:\s*(.+)",
+        text,
+        re.IGNORECASE,
+    )
+    if match:
+        line_no, column, message = match.groups()
+        location = f"第 {line_no} 行"
+        if column:
+            location += f"第 {column} 列"
+        return f"{location}：{message.strip()}"
+    return text[:180] + ("…" if len(text) > 180 else "")
+
+
+def _attempt_entry_summary(entry: dict) -> str:
+    problems = [
+        str(problem).strip()
+        for problem in (entry.get("problems") or [])
+        if str(problem).strip()
+    ]
+    code_issues = [
+        str(issue).strip()
+        for issue in (entry.get("code_quality_issues") or [])
+        if str(issue).strip()
+    ]
+    messages = list(dict.fromkeys(problems + code_issues))
+    if entry.get("format_valid") and entry.get("code_quality_ok"):
+        return "格式、类别与生成代码质检全部通过"
+    if messages:
+        suffix = " 等" if len(messages) > 4 else ""
+        return "；".join(messages[:4]) + suffix
+    return "未通过，但没有返回具体原因"
+
+
 def render_agent_status() -> None:
     status = st.session_state.get("agent_status")
     if not status:
         return
     st.caption(
-        "智能体执行链路：编译器检查 → 完整诊断 → 代码编译质检 → 历史复习提示"
+        "智能体执行链路：编译器预检 → 规则初判 → 完整诊断 → "
+        "校验与修复 → 生成代码复检 → 保存与复习调度"
     )
     compiler_label = {
         "失败": "发现编译错误",
@@ -1246,7 +1290,7 @@ def render_agent_status() -> None:
         memory_label = memory_label.replace("已读取", "").strip() + "（只读）"
     cards = st.columns(4)
     card_values = [
-        ("编译器检查", compiler_label),
+        ("编译器预检", compiler_label),
         ("历史复习", memory_label),
         ("模型诊断", status.get("model_status") or "未执行"),
         ("完整校验", "通过" if status.get("valid") else "未通过"),
@@ -1281,48 +1325,182 @@ def render_agent_status() -> None:
         "历史摘要在诊断完成后读取，只用于安排复习，不参与本次错因判断；"
         "也不会保存当前代码。"
     )
-    if status.get("compiler_category"):
-        st.caption(
-            "编译器规则初判："
-            + status["compiler_category"]
-            + "（仅作为模型诊断的参考）"
-        )
     if status.get("category_agreement") is False:
         st.warning("编译器初判与模型类别不一致，这条结果需要复核，不能直接保存。")
-    elif status.get("category_agreement") is True:
-        st.caption("编译器初判与模型类别一致。")
-    if status.get("compiler_error"):
-        st.caption("编译器补充信息：" + status["compiler_error"])
-    with st.expander("查看本次智能体执行记录"):
-        st.markdown("**1. 编译器工具**")
-        st.write(f"状态：{compiler_label}")
-        if status.get("compiler_error"):
-            st.code(status["compiler_error"], language="text")
-        st.markdown("**2. 编译器规则初判**")
-        st.write(status.get("compiler_category") or "没有可用的编译器候选类别")
-        st.markdown("**3. 历史复习提示（不参与诊断）**")
+
+    line_count = int(status.get("code_lines") or 0)
+    problem_lines = int(status.get("problem_lines") or 0)
+    error_provided = bool(status.get("error_provided"))
+    compiler_errors = status.get("compiler_error_lines") or []
+    compiler_warnings = status.get("compiler_warnings") or []
+    compiler_category = status.get("compiler_category")
+    agreement = status.get("category_agreement")
+    rule_matches = status.get("compiler_rule_matches") or []
+    model_category = str(status.get("model_category") or "").strip()
+    knowledge = str(status.get("knowledge") or "").strip()
+    base_model_category = normalize_category(model_category) if model_category else ""
+    attempts = int(status.get("attempts") or 1)
+    attempt_log = status.get("attempt_log") or []
+    code_checks = status.get("code_quality_checks") or {}
+    practice_source = status.get("practice_source") or "model"
+    template_id = str(status.get("template_id") or "").strip()
+    saved_id = str(st.session_state.get("save_notice") or "").strip()
+
+    with st.expander("查看本次智能体执行轨迹（真实步骤）", expanded=True):
+        st.markdown("**1｜感知输入**")
+        input_parts = [f"收到 C 代码 {line_count} 行" if line_count else "收到 C 代码"]
+        input_parts.append(
+            "附有编译器报错/运行现象" if error_provided else "未填写编译器报错/运行现象"
+        )
+        input_parts.append(
+            f"附有题目要求 {problem_lines} 行" if problem_lines else "未填写题目要求"
+        )
+        st.write("；".join(input_parts) + "。")
+
+        st.markdown("**2｜GCC 编译器预检（不调用大模型）**")
+        compiler_summary = compiler_label
+        if status.get("compiler_status") == "通过":
+            compiler_summary += (
+                f"（错误 0 条，警告 "
+                f"{int(status.get('compiler_warning_count', len(compiler_warnings)) or 0)} 条）"
+            )
+        elif status.get("compiler_status") == "失败":
+            error_count = int(
+                status.get("compiler_error_count", len(compiler_errors)) or 0
+            )
+            warning_count = int(
+                status.get("compiler_warning_count", len(compiler_warnings)) or 0
+            )
+            compiler_summary += (
+                f"（错误 {error_count} 条，警告 {warning_count} 条）"
+            )
+        st.write(f"编译结果：{compiler_summary}。")
+        if compiler_errors:
+            for error_line in compiler_errors[:3]:
+                brief = _compiler_error_brief(error_line)
+                if brief:
+                    st.caption("GCC：" + brief)
+        elif status.get("compiler_error"):
+            st.caption("编译器信息：" + str(status["compiler_error"])[:300])
+
+        st.markdown("**3｜规则初判（本地规则，不调用大模型）**")
+        if compiler_category:
+            patterns = []
+            for match in rule_matches:
+                for pattern in match.get("patterns") or []:
+                    pattern_text = str(pattern).strip()
+                    if pattern_text and pattern_text not in patterns:
+                        patterns.append(pattern_text)
+            rule_line = f"候选类别：{compiler_category}"
+            if patterns:
+                rule_line += "；编译器命中依据：" + "、".join(patterns[:3])
+            st.write(rule_line + "。")
+        else:
+            st.write(
+                "编译器未命中明确规则；本次需要由模型结合代码判断，并接受后续校验。"
+            )
+
+        st.markdown("**4｜历史复习提示（只读，不参与本次判因）**")
         st.write(memory_label)
         if status.get("memory_review_hint"):
-            st.write(status["memory_review_hint"])
-        st.markdown("**4. DeepSeek 诊断**")
-        st.write("已完成 11 段生成")
-        st.markdown("**5. 格式与类别校验**")
-        st.write("通过" if status.get("valid") else "未通过，需要复核")
-        if status.get("problems"):
-            for problem in status["problems"]:
-                st.write("- " + problem)
-        st.markdown("**6. 生成代码编译质检**")
-        st.write("通过" if status.get("code_quality_ok") else "未通过")
-        if status.get("code_quality_issues"):
-            for issue in status["code_quality_issues"]:
-                st.write("- " + issue)
-        st.markdown("**7. 编译器与模型一致性**")
-        if status.get("category_agreement") is True:
-            st.write("一致")
-        elif status.get("category_agreement") is False:
-            st.write("不一致，已阻止直接保存")
+            st.caption(str(status["memory_review_hint"]))
+
+        st.markdown("**5｜DeepSeek 诊断**")
+        st.write(
+            f"已生成完整 11 段：错因类别={model_category or '未记录'}；"
+            f"知识点={knowledge or '未记录'}。"
+        )
+
+        st.markdown("**6｜格式、类别与一致性校验**")
+        if status.get("valid"):
+            if base_model_category in SPECIAL_CATS:
+                st.write(
+                    f"格式与类别校验：通过（11 段齐全；特殊状态：{model_category}）。"
+                )
+            else:
+                st.write(
+                    "格式与类别校验：通过"
+                    "（11 段齐全、错因在 15 类内、知识点在 K01–K15 内）。"
+                )
         else:
-            st.write("编译器没有给出候选类别")
+            st.write("格式与类别校验：未通过。")
+            for problem in status.get("problems") or []:
+                st.write("- " + str(problem))
+        if agreement is True:
+            st.write(f"编译器初判与模型类别：一致（{compiler_category}）。")
+        elif agreement is False:
+            st.write("编译器初判与模型类别：不一致，已阻止直接保存。")
+        else:
+            st.write("编译器初判与模型类别：编译器没有给出候选类别，未做一致性比对。")
+
+        st.markdown("**7｜生成代码复检与自动修复**")
+        if attempt_log:
+            for entry in attempt_log[:5]:
+                attempt_no = entry.get("attempt") or 1
+                passed = bool(entry.get("format_valid")) and bool(
+                    entry.get("code_quality_ok")
+                )
+                detail = _attempt_entry_summary(entry)
+                if passed:
+                    st.write(f"第 {attempt_no} 次生成：通过（{detail}）。")
+                else:
+                    st.write(f"第 {attempt_no} 次生成：未通过（{detail}）。")
+        elif attempts > 1:
+            st.write(f"模型共生成 {attempts} 次；本次记录没有逐次明细。")
+        else:
+            passed = bool(status.get("valid")) and bool(status.get("code_quality_ok"))
+            st.write(f"第 1 次生成：{'通过' if passed else '未完成全部校验'}。")
+        st.write(f"生成代码质检：{'通过' if status.get('code_quality_ok') else '未通过'}。")
+        for issue in status.get("code_quality_issues") or []:
+            st.write("- " + str(issue))
+        if code_checks:
+            check_labels = (
+                ("正确代码", "原题正确代码编译"),
+                ("同类题正确代码", "同类题正确代码编译"),
+                ("同类题代码", "同类题代码编译"),
+            )
+            for field, label in check_labels:
+                info = code_checks.get(field) or {}
+                if not info:
+                    continue
+                if info.get("available") is False:
+                    field_status = "编译器不可用"
+                else:
+                    field_status = str(info.get("status") or "未知")
+                note = ""
+                if (
+                    field == "同类题代码"
+                    and field_status == "失败"
+                    and status.get("code_quality_ok")
+                ):
+                    note = "（含目标错误的示例代码）"
+                warning_count = len(info.get("warnings") or [])
+                warning_note = f"，警告 {warning_count} 条" if warning_count else ""
+                st.write(f"- {label}：{field_status}{note}{warning_note}")
+        elif base_model_category in SPECIAL_CATS:
+            st.write("该结果不要求生成正确代码/同类题，未执行生成代码复检。")
+        if base_model_category not in SPECIAL_CATS:
+            if practice_source == "template":
+                source_label = (
+                    f"受控模板库（{template_id}）" if template_id else "受控模板库"
+                )
+                st.write(f"- 同类题来源：{source_label}；模板已通过 GCC 验证。")
+            else:
+                st.write("- 同类题来源：模型生成；已通过本次代码编译质检。")
+
+        st.markdown("**8｜保存与复习调度**")
+        if saved_id:
+            st.write(f"保存：已写入 Supabase（记录编号 {saved_id}）。")
+            st.write(
+                "复习调度：已进入错题库；到期题会按 1 / 3 / 7 / 14 / 30 天的间隔规则"
+                "进入今日复习与薄弱知识点专项。"
+            )
+        else:
+            st.write(
+                "保存：尚未保存。当前结果只存在于本次会话，未写入错题库，"
+                "也没有进入复习调度。"
+            )
+            st.caption("在下方“保存错题”中确认并保存后，这里会同步显示真实保存状态。")
 
 
 def render_save_form(result: dict, valid: bool) -> None:
@@ -1520,12 +1698,35 @@ with tab_diagnose:
                 if agent_result["valid"]:
                     st.session_state["raw_text"] = agent_result["raw_text"]
                     code_quality = agent_result.get("code_quality") or {}
+                    parsed_diag = agent_result.get("parsed") or {}
+                    compiler_info = agent_result["compiler"]
+                    compiler_suggestion = compiler_info.get("suggestion") or {}
+                    attempts_used = int(agent_result.get("attempts", 1) or 1)
                     st.session_state["agent_status"] = {
-                        "compiler_status": agent_result["compiler"].get("status"),
+                        "code_lines": len(code_input.splitlines()),
+                        "problem_lines": len(problem_input.splitlines())
+                        if problem_input.strip()
+                        else 0,
+                        "error_provided": bool(error_input.strip()),
+                        "compiler_status": compiler_info.get("status"),
                         "compiler_error": " | ".join(
-                            agent_result["compiler"].get("errors") or []
+                            compiler_info.get("errors") or []
                         )[:500],
+                        "compiler_error_count": len(
+                            compiler_info.get("errors") or []
+                        ),
+                        "compiler_error_lines": list(
+                            compiler_info.get("errors") or []
+                        )[:5],
+                        "compiler_warning_count": len(
+                            compiler_info.get("warnings") or []
+                        ),
+                        "compiler_warnings": list(
+                            compiler_info.get("warnings") or []
+                        )[:10],
                         "compiler_category": agent_result.get("compiler_category"),
+                        "compiler_rule_matches": compiler_suggestion.get("matched")
+                        or [],
                         "category_agreement": agent_result.get(
                             "category_agreement"
                         ),
@@ -1533,12 +1734,24 @@ with tab_diagnose:
                         "memory_review_hint": agent_result.get(
                             "memory_review_hint", ""
                         ),
-                        "model_status": "已完成",
-                        "attempts": agent_result.get("attempts", 1),
+                        "model_status": (
+                            f"已完成（第 {attempts_used} 次通过）"
+                            if attempts_used > 1
+                            else "已完成"
+                        ),
+                        "model_category": str(
+                            parsed_diag.get("错因类别") or ""
+                        ).strip(),
+                        "knowledge": str(
+                            parsed_diag.get("知识点") or ""
+                        ).strip(),
+                        "attempts": attempts_used,
+                        "attempt_log": list(agent_result.get("attempt_log") or []),
                         "valid": True,
                         "problems": [],
                         "code_quality_ok": bool(code_quality.get("ok")),
                         "code_quality_issues": code_quality.get("issues") or [],
+                        "code_quality_checks": code_quality.get("checks") or {},
                         "practice_source": agent_result.get(
                             "practice_source", "model"
                         ),
@@ -1608,6 +1821,30 @@ with tab_records:
         schedule,
         limit=3,
     )
+    category_frequencies: dict[str, int] = {}
+    for row in schedule:
+        category_name = str(row.get("category") or "").strip()
+        if category_name:
+            category_frequencies[category_name] = (
+                category_frequencies.get(category_name, 0) + 1
+            )
+    mastery_scores = {
+        str(item.get("code") or ""): item.get("mastery_score")
+        for item in build_mastery_summary(schedule)
+    }
+    for row in daily_review_rows:
+        base_reason = str(row.get("review_reason") or "今日到期").strip()
+        reason_parts = [base_reason]
+        category_name = str(row.get("category") or "").strip()
+        frequency = category_frequencies.get(category_name, 0)
+        if frequency:
+            reason_parts.append(f"该错因历史 {frequency} 条")
+        knowledge_code = str(row.get("knowledge") or "").strip()[:3]
+        if knowledge_code in mastery_scores:
+            reason_parts.append(
+                f"{knowledge_code} 掌握度 {mastery_scores[knowledge_code]}"
+            )
+        row["review_reason"] = " · ".join(reason_parts)
     review = schedule_rows_to_review_dataframe(daily_review_rows)
     challenge_state_key = f"review_challenge_{learner_code}"
     targeted_state_key = f"targeted_review_{learner_code}"
