@@ -1,12 +1,68 @@
 from __future__ import annotations
 
+import hashlib
 import html
+import importlib
 import re
+import sys
+import threading
 from datetime import date, datetime, timezone
 from pathlib import Path
 
 import pandas as pd
 import streamlit as st
+
+HERE = Path(__file__).resolve().parent
+_MODULE_DIGEST_STATE = "_c_diagnosis_module_digests"
+_LOCAL_MODULE_ORDER = (
+    "compiler_tool",
+    "compiler_classifier",
+    "validator",
+    "supabase_store",
+    "diagnose",
+    "practice_templates",
+    "redo_review",
+    "knowledge_mastery",
+    "review_scheduler",
+    "review_challenge",
+    "code_diff",
+    "learning_sheet",
+    "record_search",
+    "agent",
+)
+
+
+def _refresh_local_modules() -> None:
+    """Refresh changed local modules before importing them in this run."""
+    lock = getattr(sys, "_c_diagnosis_module_reload_lock", None)
+    if lock is None:
+        lock = threading.RLock()
+        setattr(sys, "_c_diagnosis_module_reload_lock", lock)
+    with lock:
+        digests = getattr(sys, _MODULE_DIGEST_STATE, {})
+        current_digests = {
+            module_name: hashlib.sha256(
+                (HERE / f"{module_name}.py").read_bytes()
+            ).hexdigest()
+            for module_name in _LOCAL_MODULE_ORDER
+        }
+        changed = any(
+            digests.get(module_name) != digest
+            for module_name, digest in current_digests.items()
+        )
+        if changed:
+            importlib.invalidate_caches()
+            for module_name in _LOCAL_MODULE_ORDER:
+                module = sys.modules.get(module_name)
+                if module is None:
+                    importlib.import_module(module_name)
+                else:
+                    importlib.reload(module)
+        digests.update(current_digests)
+        setattr(sys, _MODULE_DIGEST_STATE, digests)
+
+
+_refresh_local_modules()
 
 from agent import diagnose_with_agent, regenerate_practice_sections
 from code_diff import render_code_comparison
@@ -41,7 +97,6 @@ from validator import CATS, check
 from validator import parse as parse_sections
 
 
-HERE = Path(__file__).resolve().parent
 CSV_PATH = HERE / "records_v3.csv"
 CODES_DIR = HERE / "codes"
 ROW_FIELDS = [
