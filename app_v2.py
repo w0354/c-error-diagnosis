@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import html
 import re
-from datetime import date
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 import pandas as pd
@@ -25,6 +25,7 @@ from review_challenge import (
     build_review_queue,
     summarize_challenge,
 )
+from review_scheduler import build_review_schedule, select_daily_review
 from supabase_store import (
     SupabaseError,
     find_record,
@@ -93,6 +94,11 @@ CATEGORY_ALIASES = {
 @st.cache_data(ttl=10, show_spinner=False)
 def fetch_records(owner_code: str = "owner") -> list[dict]:
     return list_records(owner_code=owner_code, timeout=8)
+
+
+@st.cache_data(ttl=10, show_spinner=False)
+def fetch_redo_attempts(owner_code: str = "owner") -> list[dict]:
+    return list_recent_redo_attempts(owner_code, limit=1000)
 
 
 @st.cache_data(ttl=300, show_spinner=False)
@@ -357,6 +363,7 @@ def render_redo_verifier(record, record_uuid: str, owner_code: str) -> None:
                     reason=result.get("reason", ""),
                     suggestion=result.get("suggestion", ""),
                 )
+                fetch_redo_attempts.clear()
             except SupabaseError:
                 st.warning("复核完成，但重做历史表尚未创建，本次结果未持久化。")
             if result["verdict"] == "正确":
@@ -431,6 +438,7 @@ def render_original_redo(record, record_uuid: str, owner_code: str) -> None:
                     reason=result.get("reason", ""),
                     suggestion=result.get("suggestion", ""),
                 )
+                fetch_redo_attempts.clear()
             except SupabaseError:
                 st.warning("复核完成，但重做历史表尚未创建，本次结果未持久化。")
             if result["verdict"] == "正确":
@@ -505,12 +513,6 @@ def render_review_challenge(review_dataframe, owner_code: str) -> None:
     if state is None:
         with st.container(border=True):
             eligible = build_review_queue(review_dataframe)
-            if not eligible:
-                st.info(
-                    "当前没有同时包含原题代码和正确代码的待重做记录，"
-                    "暂时不能开始今日复习闯关。"
-                )
-                return
             st.html(
                 build_challenge_header_html(
                     {
@@ -521,6 +523,12 @@ def render_review_challenge(review_dataframe, owner_code: str) -> None:
                     }
                 )
             )
+            if not eligible:
+                st.info(
+                    "今天没有到期的可练习题目。缺少原题或正确代码的记录"
+                    "不会进入闯关，明天会根据重做历史继续安排。"
+                )
+                return
             if st.button(
                 "开始今日复习闯关",
                 key=f"start_review_challenge_{owner_code}",
@@ -599,6 +607,9 @@ def render_review_challenge(review_dataframe, owner_code: str) -> None:
         f"{item['display_id']}</span>"
         '<span style="font-size:.82rem;opacity:.68;">'
         f"{item['category']} · {item['knowledge']}</span>"
+        '<span style="font-size:.76rem;opacity:.72;">'
+        f"复习原因：{html.escape(str(item.get('review_reason') or '今日到期'))}"
+        f" · 连续通过 {int(item.get('streak') or 0)} 次</span>"
         "</div>"
         '<span style="font-size:.78rem;opacity:.62;">'
         f"本轮共 {total} 关</span>"
@@ -698,6 +709,7 @@ def render_review_challenge(review_dataframe, owner_code: str) -> None:
                         reason=result.get("reason", ""),
                         suggestion=result.get("suggestion", ""),
                     )
+                    fetch_redo_attempts.clear()
                 except SupabaseError as exc:
                     persistence_warning = str(exc)
 
@@ -728,6 +740,7 @@ def render_review_challenge(review_dataframe, owner_code: str) -> None:
                         state["completed"] = True
                     st.session_state[state_key] = state
                     fetch_records.clear()
+                    fetch_redo_attempts.clear()
                     st.rerun()
 
                 state["last_feedback"] = result
@@ -1294,23 +1307,131 @@ with tab_records:
         dataframe.loc[dataframe["它判的类别"].isin(CATS), "它判的类别"].nunique(),
     )
 
-    pending = dataframe[dataframe["重做结果"] == "未重做"].copy()
-    frequencies = dataframe.loc[dataframe["它判的类别"].isin(CATS), "它判的类别"].value_counts()
-    pending["优先级"] = pending["它判的类别"].map(frequencies).fillna(0)
-    review = pending.sort_values("优先级", ascending=False).head(3)
+    try:
+        redo_attempts = fetch_redo_attempts(learner_code)
+    except SupabaseError:
+        redo_attempts = []
+    schedule_records = [
+        {
+            "uuid": str(row.get("数据库ID") or "").strip(),
+            "display_id": str(row.get("显示编号") or "").strip(),
+            "category": str(row.get("它判的类别") or "").strip(),
+            "knowledge": str(row.get("知识点") or "").strip(),
+            "redo_status": str(row.get("重做结果") or "").strip(),
+            "date_label": str(row.get("日期") or "").strip(),
+            "problem_text": str(row.get("problem_text") or "").strip(),
+            "student_code": str(row.get("student_code") or "").strip(),
+            "correct_code": str(row.get("correct_code") or "").strip(),
+        }
+        for _, row in dataframe.iterrows()
+    ]
+    schedule = build_review_schedule(
+        schedule_records,
+        redo_attempts,
+        now=datetime.now(timezone.utc),
+    )
+    daily_review_rows, backlog_count = select_daily_review(
+        schedule,
+        limit=3,
+        eligible_only=True,
+    )
+    review_records = []
+    for row in daily_review_rows:
+        overdue_days = int(row.get("overdue_days") or 0)
+        review_records.append(
+            {
+                "数据库ID": row.get("uuid", ""),
+                "显示编号": row.get("display_id", ""),
+                "它判的类别": row.get("category", ""),
+                "知识点": row.get("knowledge", ""),
+                "problem_text": row.get("problem_text", ""),
+                "student_code": row.get("student_code", ""),
+                "correct_code": row.get("correct_code", ""),
+                "复习原因": row.get("review_reason", ""),
+                "连续通过": int(row.get("streak") or 0),
+                "下次复习": f"已逾期 {overdue_days} 天"
+                if overdue_days > 0
+                else "今天",
+            }
+        )
+    review_columns = [
+        "数据库ID",
+        "显示编号",
+        "它判的类别",
+        "知识点",
+        "problem_text",
+        "student_code",
+        "correct_code",
+        "复习原因",
+        "连续通过",
+        "下次复习",
+    ]
+    review = pd.DataFrame(review_records, columns=review_columns)
     challenge_state_key = f"review_challenge_{learner_code}"
     if challenge_state_key in st.session_state:
         render_review_challenge(review, learner_code)
     else:
         st.subheader("今日复习")
         if review.empty:
-            st.info("当前没有待重做题目。")
+            st.info("今天没有到期复习题。")
         else:
             st.dataframe(
-                review[["显示编号", "它判的类别", "知识点"]],
+                review[
+                    [
+                        "显示编号",
+                        "它判的类别",
+                        "知识点",
+                        "复习原因",
+                        "连续通过",
+                        "下次复习",
+                    ]
+                ],
                 width="stretch",
                 hide_index=True,
             )
+        missing_code_rows = [
+            row
+            for row in schedule
+            if row.get("due_now")
+            and row.get("category")
+            and not (
+                str(row.get("student_code") or "").strip()
+                and str(row.get("correct_code") or "").strip()
+            )
+        ]
+        total_backlog = backlog_count + len(missing_code_rows)
+        if total_backlog > 0:
+            st.caption(
+                f"待复习池共 {total_backlog} 道到期题："
+                f"可练习 {backlog_count} 道，"
+                f"缺代码 {len(missing_code_rows)} 道。"
+                "今日只优先完成上面的重点题，不会一次性全部堆出来。"
+            )
+            if missing_code_rows:
+                missing_display_rows = []
+                for row in missing_code_rows:
+                    missing_parts = []
+                    if not str(row.get("student_code") or "").strip():
+                        missing_parts.append("原题代码")
+                    if not str(row.get("correct_code") or "").strip():
+                        missing_parts.append("正确代码")
+                    missing_display_rows.append(
+                        {
+                            "显示编号": row.get("display_id", ""),
+                            "它判的类别": row.get("category", ""),
+                            "知识点": row.get("knowledge", ""),
+                            "缺少内容": "、".join(missing_parts),
+                        }
+                    )
+                with st.expander(
+                    f"查看缺代码的到期记录（{len(missing_display_rows)} 条）"
+                ):
+                    st.caption("这些记录仍保留在错题库中，修复代码后可自动进入复习调度。")
+                    st.dataframe(
+                        pd.DataFrame(missing_display_rows),
+                        width="stretch",
+                        hide_index=True,
+                    )
         render_review_challenge(review, learner_code)
 
         search_query = st.text_input(

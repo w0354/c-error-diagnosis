@@ -23,6 +23,9 @@ class ReviewChallengeTests(unittest.TestCase):
                     "problem_text": "",
                     "student_code": "int main(void){return 0}",
                     "correct_code": "int main(void){return 0;}",
+                    "复习原因": "从未重做",
+                    "连续通过": 0,
+                    "下次复习": "今天",
                 },
                 {
                     "数据库ID": "u2",
@@ -66,6 +69,7 @@ class ReviewChallengeTests(unittest.TestCase):
         queue = build_review_queue(dataframe)
 
         self.assertEqual([item["display_id"] for item in queue], ["R001", "R003", "R004"])
+        self.assertEqual(queue[0]["review_reason"], "从未重做")
 
     def test_summarizes_first_try_and_attempts(self) -> None:
         state = {
@@ -106,10 +110,19 @@ class ReviewChallengeTests(unittest.TestCase):
         self.assertTrue(header.startswith("<div"))
         self.assertNotIn("\n", header)
         self.assertIn("今日复习闯关", header)
-        self.assertIn("已完成 1 / 3", header)
+        self.assertIn("今日重点 3 题", header)
         self.assertIn("已通关", header)
         self.assertIn("当前关", header)
         self.assertIn("待完成", header)
+
+    def test_empty_header_still_explains_no_due_today(self) -> None:
+        header = build_challenge_header_html(
+            {"queue": [], "results": [], "index": 0, "completed": False}
+        )
+
+        self.assertIn("今日复习闯关", header)
+        self.assertIn("今天没有到期的可练习题目", header)
+        self.assertIn("今日无到期题", header)
 
 
 if __name__ == "__main__":

@@ -14,6 +14,8 @@ def build_review_queue(review_dataframe: pd.DataFrame) -> list[dict[str, str]]:
     for _, row in review_dataframe.iterrows():
         student_code = str(row.get("student_code") or "").strip()
         correct_code = str(row.get("correct_code") or "").strip()
+        raw_streak = row.get("连续通过")
+        streak = 0 if pd.isna(raw_streak) else int(raw_streak)
         if not student_code or not correct_code:
             continue
         items.append(
@@ -25,6 +27,9 @@ def build_review_queue(review_dataframe: pd.DataFrame) -> list[dict[str, str]]:
                 "problem_text": str(row.get("problem_text") or "").strip(),
                 "student_code": student_code,
                 "correct_code": correct_code,
+                "review_reason": str(row.get("复习原因") or "").strip(),
+                "streak": streak,
+                "next_review": str(row.get("下次复习") or "").strip(),
             }
         )
         if len(items) >= CHALLENGE_LIMIT:
@@ -89,12 +94,18 @@ def build_challenge_header_html(state: dict[str, Any]) -> str:
             "</div>"
         )
 
-    title = "今日复习闯关 · 本轮完成" if completed else "今日复习闯关"
-    subtitle = (
-        "本轮通关记录已保存到错题库与重做历史"
-        if completed
-        else "按历史错因频次自动组题，一关一关完成原题重做"
-    )
+    if completed:
+        title = "今日复习闯关 · 本轮完成"
+        subtitle = "本轮通关记录已保存到错题库与重做历史"
+        progress_text = f"已完成 {completed_count} / {total}"
+    elif total == 0:
+        title = "今日复习闯关"
+        subtitle = "今天没有到期的可练习题目，明天会根据重做历史继续安排"
+        progress_text = "今日无到期题"
+    else:
+        title = "今日复习闯关"
+        subtitle = "根据重做结果和间隔复习计划，一关一关完成原题重做"
+        progress_text = f"今日重点 {total} 题"
     return (
         '<div style="border:1px solid rgba(99,102,241,.28);border-radius:18px;'
         "padding:20px 22px;background:linear-gradient(135deg,"
@@ -115,7 +126,7 @@ def build_challenge_header_html(state: dict[str, Any]) -> str:
         "background:rgba(255,255,255,.55);"
         "border:1px solid rgba(99,102,241,.18);"
         'font-size:.82rem;font-weight:700;">'
-        f"已完成 {completed_count} / {total}</div>"
+        f"{progress_text}</div>"
         "</div>"
         '<div style="display:grid;'
         f"grid-template-columns:repeat({max(total, 1)},minmax(0,1fr));"
