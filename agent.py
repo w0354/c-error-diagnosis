@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import difflib
 
 from compiler_tool import check_c
 from compiler_classifier import classify_compiler_errors
@@ -66,7 +67,12 @@ def _redo_summary(attempts: list[dict], limit: int = 5) -> tuple[str, int]:
         return "", 0
     lines = []
     for attempt in attempts[:limit]:
-        mode = "原题" if attempt.get("mode") == "original" else "同类题"
+        if attempt.get("mode") == "original":
+            mode = "原题"
+        elif str(attempt.get("compiler_status") or "").strip() == "混合小测":
+            mode = "混合小测"
+        else:
+            mode = "同类题"
         verdict = str(attempt.get("verdict") or "未判定")
         lines.append(f"{mode}：{verdict}")
     return "最近重做：" + "；".join(lines), len(lines)
@@ -431,10 +437,120 @@ def regenerate_practice_sections(
     }
 
 
+REPAIR_HINTS = {
+    "字段缺失": "只补齐缺失或为空的部分，保持 11 段固定顺序，不删改已经通过的内容。",
+    "格式污染": "去掉 Markdown 围栏、标题和加粗；同类题答案只说明位置与原因，不粘贴完整代码。",
+    "错因类别越界": "错因类别只能从规定的 15 类里选一个，不要使用“语法错误”等表外类别。",
+    "知识点不规范": "知识点写成 K01–K15 之一，并用“｜”连接与编号完全一致的知识点名称。",
+    "程序不完整": "同类题、同类题正确代码和正确代码都必须是包含 main 的完整 C 程序。",
+    "类别一致性失败": "重新核对代码事实和编译器报错，再确定错因类别，并在判断依据中说明代码依据。",
+    "编译器不可用": "不要伪造编译结论；保留已有依据并说明编译器不可用。",
+    "正确代码编译失败": "只修复【正确代码】中的 GCC 报错，保持完整可编译程序，不要改动学生原始代码。",
+    "同类题编译失败": "只修复【同类题正确代码】或同类题代码中的编译问题；确保同类题仍然只保留目标错因，并符合该类别的编译或运行要求。",
+    "生成代码编译失败": "只修复质检标记的代码字段中的语法或类型问题；不要改动学生原始代码，也不要破坏同类题有意保留的目标错误。",
+    "同类题错误类型不符": "确保同类题只包含目标错因，并满足该类别的编译或运行要求；不符合就重写同类题。",
+    "同类题重复": "更换同类题的情景和代码，不能与上一道题相同。",
+    "其他校验失败": "只修复上面列出的失败项，保持其余已经通过的内容不变，重新输出完整 11 段。",
+}
+
+
+def classify_attempt_failures(
+    problems: list[str],
+    code_quality: dict,
+) -> list[str]:
+    """Classify validation failures without asking the model or changing results."""
+    messages = _attempt_issue_messages(problems, code_quality)
+    failure_types: list[str] = []
+
+    def add(failure_type: str) -> None:
+        if failure_type not in failure_types:
+            failure_types.append(failure_type)
+
+    for message in messages:
+        lowered = message.lower()
+        matched = False
+        if "缺少或为空" in message:
+            add("字段缺失")
+            matched = True
+        if (
+            "markdown" in lowered
+            or "同类题必须只包含规定的 4 段" in message
+            or "同类题答案不应粘贴完整代码" in message
+        ):
+            add("格式污染")
+            matched = True
+        if "错因类别不在 15 类里" in message:
+            add("错因类别越界")
+            matched = True
+        if (
+            "知识点不是 k01" in lowered
+            or "知识点名称与编号不匹配" in message
+        ):
+            add("知识点不规范")
+            matched = True
+        if "不是完整程序" in message:
+            add("程序不完整")
+            matched = True
+        if "编译器初判与模型类别不一致" in message:
+            add("类别一致性失败")
+            matched = True
+        if "编译器不可用" in message:
+            add("编译器不可用")
+            matched = True
+        if "编译失败" in message or "无法编译" in message:
+            if message.startswith("正确代码"):
+                add("正确代码编译失败")
+            elif "同类题" in message:
+                add("同类题编译失败")
+            else:
+                add("生成代码编译失败")
+            matched = True
+        if (
+            "同类题目标错因核对失败" in message
+            or "同类题属于逻辑/运行类错误" in message
+        ):
+            add("同类题错误类型不符")
+            matched = True
+        if "新同类题与上一道题代码相同" in message:
+            add("同类题重复")
+            matched = True
+        if not matched:
+            add("其他校验失败")
+
+    if messages and not failure_types:
+        failure_types.append("其他校验失败")
+    return failure_types
+
+
+def _attempt_issue_messages(
+    problems: list[str],
+    code_quality: dict,
+) -> list[str]:
+    messages = [
+        str(problem).strip()
+        for problem in (problems or [])
+        if str(problem).strip()
+    ]
+    messages.extend(
+        str(issue).strip()
+        for issue in (code_quality.get("issues") or [])
+        if str(issue).strip()
+    )
+    return list(dict.fromkeys(messages))
+
+
+def repair_strategy_for_failures(failure_types: list[str]) -> list[str]:
+    return [
+        REPAIR_HINTS.get(failure_type, REPAIR_HINTS["其他校验失败"])
+        for failure_type in failure_types
+    ]
+
+
 def _repair_context(
     raw_text: str,
     problems: list[str],
     code_quality: dict,
+    repair_strategy: list[str] | None = None,
 ) -> str:
     feedback = [f"{number}. {problem}" for number, problem in enumerate(problems, 1)]
     next_number = len(feedback) + 1
@@ -446,11 +562,121 @@ def _repair_context(
             f"{next_number}. {field}未通过编译：{errors or result.get('status')}"
         )
         next_number += 1
-    return (
-        "\n".join(feedback)
-        + "\n\n上一次完整回答如下：\n"
-        + raw_text[:14000]
+    context_parts = ["\n".join(feedback)]
+    if repair_strategy:
+        context_parts.append(
+            "针对性修正约束：\n"
+            + "\n".join(f"- {hint}" for hint in repair_strategy)
+        )
+    context_parts.append("上一次完整回答如下：\n" + raw_text[:14000])
+    return "\n\n".join(context_parts)
+
+
+def _attempt_snapshot(parsed: dict) -> dict[str, str]:
+    return {
+        field: str(parsed.get(field) or "").strip()
+        for field in FIELDS
+    }
+
+
+def _line_diff_summary(previous: str, current: str) -> str:
+    matcher = difflib.SequenceMatcher(
+        None,
+        previous.splitlines(),
+        current.splitlines(),
     )
+    removed = 0
+    added = 0
+    changed_blocks = 0
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag == "equal":
+            continue
+        changed_blocks += 1
+        removed += i2 - i1
+        added += j2 - j1
+    if not changed_blocks:
+        if previous != current:
+            return "仅空白/格式变化"
+        return ""
+    parts = []
+    if removed:
+        parts.append(f"-{removed} 行")
+    if added:
+        parts.append(f"+{added} 行")
+    return "、".join(parts) or f"修改 {changed_blocks} 处"
+
+
+def _summarize_attempt_changes(
+    previous_snapshot: dict[str, str],
+    current_snapshot: dict[str, str],
+    previous_failure_types: list[str],
+    current_failure_types: list[str],
+    previous_issue_count: int,
+    current_issue_count: int,
+) -> list[str]:
+    changes: list[str] = []
+    for field in ("错因类别", "知识点"):
+        previous_value = previous_snapshot.get(field, "")
+        current_value = current_snapshot.get(field, "")
+        if previous_value != current_value:
+            changes.append(
+                f"{field}：{previous_value or '缺失'} → {current_value or '缺失'}"
+            )
+
+    non_meta_fields = [
+        field for field in FIELDS if field not in {"错因类别", "知识点"}
+    ]
+    added_fields = [
+        field
+        for field in non_meta_fields
+        if not previous_snapshot.get(field, "")
+        and current_snapshot.get(field, "")
+    ]
+    removed_fields = [
+        field
+        for field in non_meta_fields
+        if previous_snapshot.get(field, "")
+        and not current_snapshot.get(field, "")
+    ]
+    if added_fields:
+        changes.append("补全字段：" + "、".join(added_fields))
+    if removed_fields:
+        changes.append("移除字段：" + "、".join(removed_fields))
+
+    code_fields = ("正确代码", "同类题代码", "同类题正确代码")
+    for field in code_fields:
+        previous_value = previous_snapshot.get(field, "")
+        current_value = current_snapshot.get(field, "")
+        if previous_value and current_value and previous_value != current_value:
+            summary = _line_diff_summary(previous_value, current_value)
+            changes.append(f"{field}：{summary or '已修改'}")
+
+    text_fields = [
+        field
+        for field in non_meta_fields
+        if field not in code_fields
+        and field not in added_fields
+        and field not in removed_fields
+    ]
+    changed_text_fields = [
+        field
+        for field in text_fields
+        if previous_snapshot.get(field, "") != current_snapshot.get(field, "")
+    ]
+    if changed_text_fields:
+        changes.append("改写字段：" + "、".join(changed_text_fields))
+
+    if previous_failure_types != current_failure_types:
+        previous_text = "、".join(previous_failure_types) or "无"
+        current_text = "、".join(current_failure_types) or "无"
+        changes.append(f"失败类型：{previous_text} → {current_text}")
+    if previous_issue_count != current_issue_count:
+        changes.append(
+            f"校验问题数：{previous_issue_count} → {current_issue_count}"
+        )
+    if not changes and previous_snapshot == current_snapshot:
+        changes.append("本轮输出未检测到内容变化")
+    return changes
 
 
 def diagnose_with_agent(
@@ -525,6 +751,9 @@ def diagnose_with_agent(
     valid = False
     attempts_used = 0
     selected_template = None
+    previous_snapshot: dict[str, str] | None = None
+    previous_failure_types: list[str] = []
+    previous_issue_count = 0
     for attempt in range(1, max_attempts + 1):
         selected_template = None
         attempts_used = attempt
@@ -568,6 +797,26 @@ def diagnose_with_agent(
 
         code_quality = _compile_generated_code(parsed)
         valid = format_valid and code_quality["ok"]
+        failure_types = classify_attempt_failures(problems, code_quality)
+        repair_strategy = (
+            [] if valid else repair_strategy_for_failures(failure_types)
+        )
+        snapshot = _attempt_snapshot(parsed)
+        current_issue_count = len(
+            _attempt_issue_messages(problems, code_quality)
+        )
+        changes_from_previous = (
+            _summarize_attempt_changes(
+                previous_snapshot,
+                snapshot,
+                previous_failure_types,
+                failure_types,
+                previous_issue_count,
+                current_issue_count,
+            )
+            if previous_snapshot is not None
+            else []
+        )
         attempt_log.append(
             {
                 "attempt": attempt,
@@ -575,6 +824,9 @@ def diagnose_with_agent(
                 "code_quality_ok": code_quality["ok"],
                 "problems": list(problems),
                 "code_quality_issues": list(code_quality["issues"]),
+                "failure_types": failure_types,
+                "repair_strategy": repair_strategy,
+                "changes_from_previous": changes_from_previous,
                 "practice_source": (
                     "template" if selected_template is not None else "model"
                 ),
@@ -583,9 +835,17 @@ def diagnose_with_agent(
                 ),
             }
         )
+        previous_snapshot = snapshot
+        previous_failure_types = failure_types
+        previous_issue_count = current_issue_count
         if valid or not code_quality.get("retryable", True):
             break
-        repair_context = _repair_context(raw_text, problems, code_quality)
+        repair_context = _repair_context(
+            raw_text,
+            problems,
+            code_quality,
+            repair_strategy,
+        )
 
     return {
         "raw_text": raw_text,

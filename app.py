@@ -21,6 +21,7 @@ _LOCAL_MODULE_ORDER = (
     "supabase_store",
     "diagnose",
     "practice_templates",
+    "mixed_quiz",
     "redo_review",
     "knowledge_mastery",
     "review_scheduler",
@@ -68,6 +69,11 @@ from agent import diagnose_with_agent, regenerate_practice_sections
 from code_diff import render_code_comparison
 from diagnose import DiagnosisError, api_key_configured
 from learning_sheet import build_learning_sheet
+from mixed_quiz import (
+    build_mixed_quiz,
+    build_quiz_anchor_summaries,
+    grade_mixed_quiz,
+)
 from practice_templates import (
     TEMPLATES,
     template_by_id,
@@ -537,11 +543,20 @@ def render_redo_history(record_uuid: str, owner_code: str, record) -> None:
         return
     with st.expander("历史重做记录"):
         for attempt in attempts:
-            mode = "原题" if attempt.get("mode") == "original" else "同类题"
+            raw_mode = str(attempt.get("mode") or "").strip()
+            quiz_attempt = (
+                str(attempt.get("compiler_status") or "").strip() == "混合小测"
+            )
+            if raw_mode == "original":
+                mode = "原题"
+            elif quiz_attempt:
+                mode = "混合小测"
+            else:
+                mode = "同类题"
             correct_code = str(
                 record.get(
                     "correct_code"
-                    if attempt.get("mode") == "original"
+                    if raw_mode == "original"
                     else "practice_correct_code",
                     "",
                 )
@@ -553,7 +568,9 @@ def render_redo_history(record_uuid: str, owner_code: str, record) -> None:
             if attempt.get("reason"):
                 st.caption(attempt["reason"])
             if attempt.get("submitted_code"):
-                if correct_code:
+                if quiz_attempt:
+                    st.caption("本次作答：" + str(attempt["submitted_code"]))
+                elif correct_code:
                     render_submitted_comparison(
                         attempt["submitted_code"],
                         correct_code,
@@ -1033,6 +1050,392 @@ def render_review_challenge(
                 )
 
 
+def _quiz_next_review_text(row: dict | None) -> str:
+    if not row:
+        return "下次复习：写入成功后由复习调度更新"
+    if row.get("due_now"):
+        return "下次复习：今天（已到期）"
+    due_at = str(row.get("due_at") or "").strip()
+    try:
+        due_text = datetime.fromisoformat(
+            due_at.replace("Z", "+00:00")
+        ).strftime("%Y-%m-%d")
+    except (TypeError, ValueError):
+        due_text = due_at[:10] or "待定"
+    interval_days = int(row.get("interval_days") or 0)
+    interval_text = f"（间隔 {interval_days} 天）" if interval_days else ""
+    return f"下次复习：{due_text}{interval_text}"
+
+
+def _new_mixed_quiz_state(
+    owner_code: str,
+    questions: list[dict],
+) -> dict:
+    seed = (
+        f"{owner_code}|{datetime.now().isoformat()}|"
+        + "|".join(
+            f"{question.get('id')}:{question.get('template_id')}"
+            for question in questions
+        )
+    )
+    return {
+        "schema_version": 2,
+        "quiz_id": hashlib.sha256(seed.encode("utf-8")).hexdigest()[:10],
+        "questions": questions,
+        "index": 0,
+        "answers": {},
+        "submitted": False,
+        "results": [],
+        "anchor_summaries": [],
+        "write_warnings": [],
+    }
+
+
+def render_mixed_quiz_cover(
+    schedule: list[dict],
+    mastery_summary: list[dict],
+    owner_code: str,
+) -> None:
+    state_key = f"mixed_quiz_{owner_code}"
+    with st.container(border=True):
+        st.html(
+            '<div style="border:1px solid rgba(16,185,129,.36);border-radius:18px;'
+            "padding:20px 22px;background:linear-gradient(135deg,"
+            "rgba(16,185,129,.17),rgba(5,150,105,.09),rgba(20,184,166,.06));"
+            'font-family:system-ui,sans-serif;">'
+            '<div style="font-size:.72rem;letter-spacing:.12em;opacity:.62;'
+            'font-weight:800;">MIXED QUIZ</div>'
+            '<div style="font-size:1.35rem;font-weight:800;margin-top:3px;">'
+            "混合组卷小测</div>"
+            '<div style="font-size:.84rem;opacity:.74;margin-top:4px;">'
+            "判断 · 选择 · 找错 · 填空｜做完立即出分</div>"
+            "</div>"
+        )
+        st.markdown("**题源：受控模板库（GCC 验证）自动组题**")
+        st.caption(
+            "优先抽到期记录、高频错因和低掌握度知识点；"
+            "提交后显示解析，并回写掌握度与下次复习。"
+        )
+        st.caption(
+            "每题带完整题目情景；加入小测前会检查情景非空、选项不重复、"
+            "正确答案在选项内、填空答案能还原正确代码，不合格的题不会出现。"
+        )
+        if st.button(
+            "开始混合小测",
+            key=f"start_mixed_quiz_{owner_code}",
+            type="primary",
+            use_container_width=True,
+        ):
+            questions = build_mixed_quiz(
+                schedule,
+                mastery_summary,
+                size=6,
+            )
+            if not questions:
+                st.info(
+                    "当前没有足够的可组题记录：需要记录同时具有"
+                    "15 类错因之一和有效的 K01–K15 知识点。"
+                )
+            else:
+                st.session_state[state_key] = _new_mixed_quiz_state(
+                    owner_code,
+                    questions,
+                )
+                st.rerun()
+
+
+def render_mixed_quiz_page(
+    schedule: list[dict],
+    mastery_summary: list[dict],
+    owner_code: str,
+) -> None:
+    state_key = f"mixed_quiz_{owner_code}"
+    state = st.session_state.get(state_key)
+    if state and int(state.get("schema_version") or 0) < 2:
+        del st.session_state[state_key]
+        st.rerun()
+    with st.container(border=True):
+        st.html(
+            '<div style="border:1px solid rgba(16,185,129,.36);border-radius:18px;'
+            "padding:20px 22px;background:linear-gradient(135deg,"
+            "rgba(16,185,129,.17),rgba(5,150,105,.09),rgba(20,184,166,.06));"
+            'font-family:system-ui,sans-serif;">'
+            '<div style="font-size:.72rem;letter-spacing:.12em;opacity:.62;'
+            'font-weight:800;">MIXED QUIZ</div>'
+            '<div style="font-size:1.35rem;font-weight:800;margin-top:3px;">'
+            "混合组卷小测</div>"
+            '<div style="font-size:.84rem;opacity:.74;margin-top:4px;">'
+            "判断题 · 选择题 · 找错题 · 填空题｜提交后立即出分、显示对错与解析</div>"
+            "</div>"
+        )
+        st.caption(
+            "抽题优先级：到期记录 → 高频错因 → 低掌握度知识点。"
+            "题目由系统从已通过 GCC 验证的受控模板自动生成并标明题源；"
+            "每题带完整题目情景并通过答案一致性检查；"
+            "作答结果会回写关联记录的掌握度与下次复习排期。"
+        )
+
+        if not state:
+            return
+
+        questions = state.get("questions") or []
+        if not questions:
+            del st.session_state[state_key]
+            st.rerun()
+        quiz_id = str(state.get("quiz_id") or "quiz")
+        is_submitted = bool(state.get("submitted"))
+
+        progress_col, exit_col = st.columns([4, 1])
+        with progress_col:
+            if is_submitted:
+                st.caption("本轮已完成，下面显示成绩、解析和复习回写结果。")
+            else:
+                current_position = max(
+                    0,
+                    min(int(state.get("index") or 0), len(questions) - 1),
+                )
+                st.caption(
+                    f"答题进度：第 {current_position + 1} / {len(questions)} 题"
+                )
+        with exit_col:
+            if st.button(
+                "返回错题库" if is_submitted else "退出小测",
+                key=f"exit_mixed_quiz_{quiz_id}",
+                use_container_width=True,
+            ):
+                del st.session_state[state_key]
+                st.rerun()
+
+        if not is_submitted:
+            current_index = max(
+                0,
+                min(int(state.get("index") or 0), len(questions) - 1),
+            )
+            question = questions[current_index]
+            question_id = str(question.get("id") or current_index)
+            saved_answers = dict(state.get("answers") or {})
+            st.progress(
+                (current_index + 1) / len(questions),
+                text=f"第 {current_index + 1} / {len(questions)} 题",
+            )
+            with st.container(border=True):
+                st.markdown(
+                    f"### 第 {current_index + 1} 题 · "
+                    f"{question.get('type_label', '')}"
+                )
+                st.caption(
+                    "题源："
+                    + str(
+                        question.get("source_preview")
+                        or "受控模板库（GCC 验证）· 系统自动组题"
+                    )
+                )
+                st.write(question.get("prompt", ""))
+                if question.get("code"):
+                    st.code(str(question["code"]), language="c")
+                saved_answer = str(saved_answers.get(question_id) or "")
+                if question.get("type") == "fill_blank":
+                    current_answer = st.text_input(
+                        "填写横线处的 C 代码片段",
+                        value=saved_answer,
+                        key=f"quiz_blank_{quiz_id}_{current_index}",
+                        placeholder="只填写横线对应的片段，例如 ; 或 )",
+                    )
+                else:
+                    options = list(question.get("options") or [])
+                    selected_index = (
+                        options.index(saved_answer)
+                        if saved_answer in options
+                        else None
+                    )
+                    current_answer = st.radio(
+                        "请选择一个答案",
+                        options,
+                        index=selected_index,
+                        key=f"quiz_option_{quiz_id}_{current_index}",
+                    )
+                is_last_question = current_index == len(questions) - 1
+                previous_col, next_col = st.columns([1, 2])
+                with previous_col:
+                    previous_clicked = st.button(
+                        "上一题",
+                        key=f"quiz_prev_{quiz_id}_{current_index}",
+                        disabled=current_index == 0,
+                        use_container_width=True,
+                    )
+                with next_col:
+                    next_clicked = st.button(
+                        "提交并批改" if is_last_question else "下一题",
+                        key=f"quiz_next_{quiz_id}_{current_index}",
+                        type="primary",
+                        use_container_width=True,
+                    )
+
+            if previous_clicked:
+                if str(current_answer or "").strip():
+                    saved_answers[question_id] = str(current_answer).strip()
+                state["answers"] = saved_answers
+                state["index"] = max(0, current_index - 1)
+                st.session_state[state_key] = state
+                st.rerun()
+
+            if next_clicked:
+                if not str(current_answer or "").strip():
+                    st.error("请先完成当前题，再继续。")
+                else:
+                    saved_answers[question_id] = str(current_answer).strip()
+                    state["answers"] = saved_answers
+                    if not is_last_question:
+                        state["index"] = current_index + 1
+                        st.session_state[state_key] = state
+                        st.rerun()
+                    results = grade_mixed_quiz(questions, saved_answers)
+                    anchor_summaries = build_quiz_anchor_summaries(
+                        questions,
+                        results,
+                    )
+                    write_warnings: list[str] = []
+                    for summary in anchor_summaries:
+                        try:
+                            insert_redo_attempt(
+                                record_uuid=summary["anchor_uuid"],
+                                owner_code=owner_code,
+                                mode="practice",
+                                submitted_code=summary["answer_summary"],
+                                compiler_status="混合小测",
+                                verdict=summary["verdict"],
+                                reason=summary["reason"],
+                                suggestion=summary["suggestion"],
+                            )
+                        except SupabaseError as exc:
+                            write_warnings.append(
+                                f"{summary['anchor_display_id']}：{exc}"
+                            )
+                    state["submitted"] = True
+                    state["results"] = results
+                    state["anchor_summaries"] = anchor_summaries
+                    state["write_warnings"] = write_warnings
+                    state["index"] = len(questions) - 1
+                    st.session_state[state_key] = state
+                    fetch_redo_attempts.clear()
+                    st.rerun()
+            return
+
+        results = state.get("results") or []
+        result_map = {
+            str(result.get("question_id") or ""): result
+            for result in results
+        }
+        total = len(questions)
+        correct_count = sum(
+            1 for result in results if result.get("correct")
+        )
+        wrong_count = max(0, total - correct_count)
+        percent = round(100 * correct_count / total) if total else 0
+        st.success(
+            f"本次得分：{correct_count} / {total}（{percent} 分）"
+        )
+        score_col1, score_col2, score_col3 = st.columns(3)
+        score_col1.metric("答对", correct_count)
+        score_col2.metric("答错 / 未作答", wrong_count)
+        score_col3.metric("正确率", f"{percent}%")
+
+        anchor_summaries = state.get("anchor_summaries") or []
+        write_warnings = state.get("write_warnings") or []
+        if write_warnings:
+            st.warning(
+                "评分已完成，但部分结果未能写入 Supabase："
+                + "；".join(str(item) for item in write_warnings)
+            )
+        elif anchor_summaries:
+            st.caption(
+                "本次结果已写入练习记录，关联记录的掌握度和下次复习已重新计算；"
+                "不会改写原题的重做状态。"
+            )
+
+        schedule_by_uuid = {
+            str(row.get("uuid") or ""): row for row in schedule
+        }
+        mastery_by_code = {
+            str(item.get("code") or ""): item for item in mastery_summary
+        }
+        st.markdown("**掌握度与下次复习回写**")
+        for summary in anchor_summaries:
+            anchor_uuid = str(summary.get("anchor_uuid") or "")
+            row = schedule_by_uuid.get(anchor_uuid) or {}
+            knowledge = str(summary.get("knowledge") or "")
+            mastery = mastery_by_code.get(knowledge[:3]) or {}
+            parts = [
+                f"{summary.get('anchor_display_id', '')}"
+                f"（{knowledge}｜{summary.get('knowledge_name', '')}）",
+                f"本组 {summary.get('correct', 0)}/{summary.get('total', 0)} 正确",
+            ]
+            if mastery:
+                parts.append(
+                    f"当前掌握度 {mastery.get('mastery_score', '-')}"
+                    f"（{mastery.get('status', '')}）"
+                )
+            parts.append(_quiz_next_review_text(row))
+            st.write("- " + "；".join(parts))
+            if summary.get("selection_reason"):
+                st.caption("抽题依据：" + str(summary["selection_reason"]))
+
+        st.markdown("**逐题结果与解析**")
+        for index, question in enumerate(questions, start=1):
+            result = result_map.get(str(question.get("id") or "")) or {}
+            is_correct = bool(result.get("correct"))
+            with st.container(border=True):
+                verdict_text = "回答正确" if is_correct else "回答错误"
+                st.markdown(
+                    f"**第 {index} 题 · {question.get('type_label', '')} · "
+                    f"{verdict_text}**"
+                )
+                st.write("题目：" + str(question.get("prompt") or ""))
+                with st.expander("查看本题代码", expanded=not is_correct):
+                    st.code(str(question.get("code") or ""), language="c")
+                user_answer = (
+                    str(result.get("user_answer") or "").strip() or "未作答"
+                )
+                st.write("你的答案：" + user_answer)
+                st.write(
+                    "正确答案：" + str(question.get("answer_text") or "")
+                )
+                st.write("解析：" + str(question.get("explanation") or ""))
+                st.caption(
+                    f"题源：{question.get('source', '')} · "
+                    f"关联记录：{question.get('anchor_display_id', '')}"
+                    f"（{question.get('knowledge', '')}｜"
+                    f"{question.get('knowledge_name', '')}）"
+                )
+
+        action1, action2 = st.columns(2)
+        if action1.button(
+            "再来一套",
+            key=f"restart_mixed_quiz_{quiz_id}",
+            use_container_width=True,
+        ):
+            new_questions = build_mixed_quiz(
+                schedule,
+                mastery_summary,
+                size=6,
+            )
+            if not new_questions:
+                st.info("当前没有足够的记录再组一套题。")
+            else:
+                st.session_state[state_key] = _new_mixed_quiz_state(
+                    owner_code,
+                    new_questions,
+                )
+                st.rerun()
+        if action2.button(
+            "返回错题库",
+            key=f"close_mixed_quiz_{quiz_id}",
+            use_container_width=True,
+        ):
+            del st.session_state[state_key]
+            st.rerun()
+
+
 def render_result(raw_text: str) -> tuple[dict | None, bool, list[str]]:
     if not raw_text.strip():
         return None, False, []
@@ -1434,6 +1837,10 @@ def render_agent_status() -> None:
             st.write("编译器初判与模型类别：编译器没有给出候选类别，未做一致性比对。")
 
         st.markdown("**7｜生成代码复检与自动修复**")
+        st.caption(
+            "未通过时会把失败原因和对应修正约束回灌给模型，重新生成后再次复核；"
+            "首次诊断规则和校验标准保持不变。"
+        )
         if attempt_log:
             for entry in attempt_log[:5]:
                 attempt_no = entry.get("attempt") or 1
@@ -1445,6 +1852,29 @@ def render_agent_status() -> None:
                     st.write(f"第 {attempt_no} 次生成：通过（{detail}）。")
                 else:
                     st.write(f"第 {attempt_no} 次生成：未通过（{detail}）。")
+                    failure_types = [
+                        str(item).strip()
+                        for item in (entry.get("failure_types") or [])
+                        if str(item).strip()
+                    ]
+                    repair_strategy = [
+                        str(item).strip()
+                        for item in (entry.get("repair_strategy") or [])
+                        if str(item).strip()
+                    ]
+                    if failure_types:
+                        st.caption("失败分类：" + "、".join(failure_types))
+                    if repair_strategy:
+                        st.caption("本轮修正约束：" + "；".join(repair_strategy))
+                changes_from_previous = [
+                    str(item).strip()
+                    for item in (entry.get("changes_from_previous") or [])
+                    if str(item).strip()
+                ]
+                if changes_from_previous:
+                    st.caption(
+                        "相对上一轮修复差异：" + "；".join(changes_from_previous)
+                    )
         elif attempts > 1:
             st.write(f"模型共生成 {attempts} 次；本次记录没有逐次明细。")
         else:
@@ -1828,9 +2258,10 @@ with tab_records:
             category_frequencies[category_name] = (
                 category_frequencies.get(category_name, 0) + 1
             )
+    mastery_summary = build_mastery_summary(schedule)
     mastery_scores = {
         str(item.get("code") or ""): item.get("mastery_score")
-        for item in build_mastery_summary(schedule)
+        for item in mastery_summary
     }
     for row in daily_review_rows:
         base_reason = str(row.get("review_reason") or "今日到期").strip()
@@ -1848,6 +2279,7 @@ with tab_records:
     review = schedule_rows_to_review_dataframe(daily_review_rows)
     challenge_state_key = f"review_challenge_{learner_code}"
     targeted_state_key = f"targeted_review_{learner_code}"
+    quiz_state_key = f"mixed_quiz_{learner_code}"
     if challenge_state_key in st.session_state:
         render_review_challenge(review, learner_code)
     elif targeted_state_key in st.session_state:
@@ -1856,12 +2288,16 @@ with tab_records:
             learner_code,
             state_key_name=targeted_state_key,
         )
+    elif quiz_state_key in st.session_state:
+        render_mixed_quiz_page(schedule, mastery_summary, learner_code)
     else:
-        daily_card, targeted_card = st.columns([1.05, 1])
+        daily_card, targeted_card, quiz_card = st.columns(3)
         with daily_card:
             render_review_challenge(review, learner_code)
         with targeted_card:
             render_targeted_review_section(schedule, learner_code)
+        with quiz_card:
+            render_mixed_quiz_cover(schedule, mastery_summary, learner_code)
         missing_code_rows = [
             row
             for row in schedule
