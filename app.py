@@ -20,17 +20,13 @@ from practice_templates import (
 )
 from record_search import filter_records_by_query
 from redo_review import review_redo
+from knowledge_mastery import build_mastery_summary, select_targeted_review
 from review_challenge import (
     build_challenge_header_html,
     build_review_queue,
     summarize_challenge,
 )
-from review_scheduler import (
-    build_mastery_summary,
-    build_review_schedule,
-    select_daily_review,
-    select_targeted_review,
-)
+from review_scheduler import build_review_schedule, select_daily_review
 from supabase_store import (
     SupabaseError,
     find_record,
@@ -548,6 +544,30 @@ def schedule_rows_to_review_dataframe(rows: list[dict]) -> pd.DataFrame:
             "下次复习",
         ],
     )
+
+
+def compatible_select_daily_review(
+    schedule: list[dict],
+    limit: int = 3,
+) -> tuple[list[dict], int]:
+    try:
+        return select_daily_review(
+            schedule,
+            limit=limit,
+            eligible_only=True,
+        )
+    except TypeError as exc:
+        if "unexpected keyword" not in str(exc):
+            raise
+        eligible = [
+            row
+            for row in schedule
+            if row.get("due_now")
+            and row.get("category")
+            and str(row.get("student_code") or "").strip()
+            and str(row.get("correct_code") or "").strip()
+        ]
+        return select_daily_review(eligible, limit=limit)
 
 
 def render_targeted_review_section(schedule: list[dict], owner_code: str) -> None:
@@ -1529,10 +1549,9 @@ with tab_records:
         redo_attempts,
         now=datetime.now(timezone.utc),
     )
-    daily_review_rows, backlog_count = select_daily_review(
+    daily_review_rows, backlog_count = compatible_select_daily_review(
         schedule,
         limit=3,
-        eligible_only=True,
     )
     review = schedule_rows_to_review_dataframe(daily_review_rows)
     challenge_state_key = f"review_challenge_{learner_code}"
