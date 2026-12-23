@@ -27,6 +27,7 @@ _LOCAL_MODULE_ORDER = (
     "review_scheduler",
     "review_challenge",
     "study_planner",
+    "plan_report",
     "code_diff",
     "learning_sheet",
     "record_search",
@@ -70,6 +71,7 @@ from agent import diagnose_with_agent, regenerate_practice_sections
 from code_diff import render_code_comparison
 from diagnose import DiagnosisError, api_key_configured
 from learning_sheet import build_learning_sheet
+from plan_report import build_plan_report
 from mixed_quiz import (
     build_mixed_quiz,
     build_quiz_anchor_summaries,
@@ -1707,7 +1709,7 @@ def render_study_plan_section(
         completed_tasks = sum(
             1 for task in all_tasks if task.get("status") == "已完成"
         )
-        summary_col, reset_col = st.columns([4, 1])
+        summary_col, export_col, reset_col = st.columns([3.4, 1.4, 1])
         with summary_col:
             st.markdown(
                 "**目标：** "
@@ -1719,6 +1721,23 @@ def render_study_plan_section(
                 f"计划 {plan.get('days_total')} 天　·　"
                 f"当前策略：{plan.get('mode_label') or profile.get('label', '')}　·　"
                 f"已完成 {completed_tasks}/{len(all_tasks)} 个任务"
+            )
+        with export_col:
+            report_html = build_plan_report(
+                plan,
+                mastery_summary,
+                schedule,
+            )
+            st.download_button(
+                "导出学习报告",
+                data=report_html.encode("utf-8"),
+                file_name=(
+                    f"C语言学习计划报告_"
+                    f"{plan.get('plan_id') or 'plan'}.html"
+                ),
+                mime="text/html",
+                key=f"export_study_plan_{plan.get('plan_id')}",
+                use_container_width=True,
             )
         with reset_col:
             if st.button(
