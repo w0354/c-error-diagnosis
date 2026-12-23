@@ -124,6 +124,23 @@ class ReviewChallengeTests(unittest.TestCase):
         self.assertIn("今天没有到期的可练习题目", header)
         self.assertIn("今日无到期题", header)
 
+    def test_custom_title_is_used_for_targeted_review(self) -> None:
+        header = build_challenge_header_html(
+            {
+                "queue": [{"display_id": "R001"}],
+                "results": [],
+                "index": 0,
+                "completed": False,
+                "title": "K07｜循环结构 专项复习",
+                "subtitle": "专项训练",
+                "theme": "amber",
+            }
+        )
+
+        self.assertIn("K07｜循环结构 专项复习", header)
+        self.assertIn("专项训练", header)
+        self.assertIn("rgba(245,158,11,.20)", header)
+
 
 if __name__ == "__main__":
     unittest.main()

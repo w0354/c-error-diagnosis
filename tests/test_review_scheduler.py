@@ -3,7 +3,12 @@ from __future__ import annotations
 import unittest
 from datetime import datetime, timedelta, timezone
 
-from review_scheduler import build_review_schedule, select_daily_review
+from review_scheduler import (
+    build_mastery_summary,
+    build_review_schedule,
+    select_daily_review,
+    select_targeted_review,
+)
 
 
 class ReviewSchedulerTests(unittest.TestCase):
@@ -130,6 +135,74 @@ class ReviewSchedulerTests(unittest.TestCase):
 
         self.assertEqual([row["uuid"] for row in selected], ["eligible"])
         self.assertEqual(backlog, 0)
+
+    def test_mastery_summary_and_targeted_review_use_knowledge_code(self) -> None:
+        records = [
+            {
+                "uuid": "u1",
+                "display_id": "R1",
+                "category": "逻辑错误",
+                "knowledge": "K07｜循环结构",
+                "date_label": "2026-12-01",
+                "redo_status": "未重做",
+                "student_code": "int main(void){return 1;}",
+                "correct_code": "int main(void){return 0;}",
+            },
+            {
+                "uuid": "u2",
+                "display_id": "R2",
+                "category": "循环边界",
+                "knowledge": "K07｜循环结构",
+                "date_label": "2026-12-01",
+                "redo_status": "√ 已重做",
+                "student_code": "int main(void){return 2;}",
+                "correct_code": "int main(void){return 0;}",
+            },
+            {
+                "uuid": "u3",
+                "display_id": "R3",
+                "category": "函数返回值与参数",
+                "knowledge": "K10｜函数与参数传递",
+                "date_label": "2026-12-01",
+                "redo_status": "√ 已重做",
+                "student_code": "int main(void){return 3;}",
+                "correct_code": "int main(void){return 0;}",
+            },
+        ]
+        attempts = [
+            {
+                "record_uuid": "u1",
+                "verdict": "错误",
+                "created_at": self.now - timedelta(hours=2),
+            },
+            {
+                "record_uuid": "u2",
+                "verdict": "正确",
+                "created_at": self.now - timedelta(days=3),
+            },
+            {
+                "record_uuid": "u3",
+                "verdict": "正确",
+                "created_at": self.now - timedelta(days=12),
+            },
+        ] + [
+            {
+                "record_uuid": "u3",
+                "verdict": "正确",
+                "created_at": self.now - timedelta(days=20 + index),
+            }
+            for index in range(2)
+        ]
+
+        schedule = build_review_schedule(records, attempts, now=self.now)
+        mastery = {row["code"]: row for row in build_mastery_summary(schedule)}
+        targeted = select_targeted_review(schedule, "K07", limit=3)
+
+        self.assertEqual(mastery["K07"]["record_count"], 2)
+        self.assertEqual(mastery["K07"]["status"], "待加强")
+        self.assertEqual(mastery["K10"]["status"], "已掌握")
+        self.assertEqual([row["uuid"] for row in targeted], ["u1", "u2"])
+        self.assertTrue(all(row["knowledge"].startswith("K07") for row in targeted))
 
 
 if __name__ == "__main__":

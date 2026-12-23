@@ -25,7 +25,12 @@ from review_challenge import (
     build_review_queue,
     summarize_challenge,
 )
-from review_scheduler import build_review_schedule, select_daily_review
+from review_scheduler import (
+    build_mastery_summary,
+    build_review_schedule,
+    select_daily_review,
+    select_targeted_review,
+)
 from supabase_store import (
     SupabaseError,
     find_record,
@@ -508,8 +513,173 @@ def render_redo_history(record_uuid: str, owner_code: str, record) -> None:
                     st.code(attempt["submitted_code"], language="c")
 
 
-def render_review_challenge(review_dataframe, owner_code: str) -> None:
-    state_key = f"review_challenge_{owner_code}"
+def schedule_rows_to_review_dataframe(rows: list[dict]) -> pd.DataFrame:
+    review_records = []
+    for row in rows:
+        overdue_days = int(row.get("overdue_days") or 0)
+        review_records.append(
+            {
+                "数据库ID": row.get("uuid", ""),
+                "显示编号": row.get("display_id", ""),
+                "它判的类别": row.get("category", ""),
+                "知识点": row.get("knowledge", ""),
+                "problem_text": row.get("problem_text", ""),
+                "student_code": row.get("student_code", ""),
+                "correct_code": row.get("correct_code", ""),
+                "复习原因": row.get("review_reason", ""),
+                "连续通过": int(row.get("streak") or 0),
+                "下次复习": f"已逾期 {overdue_days} 天"
+                if overdue_days > 0
+                else "今天",
+            }
+        )
+    return pd.DataFrame(
+        review_records,
+        columns=[
+            "数据库ID",
+            "显示编号",
+            "它判的类别",
+            "知识点",
+            "problem_text",
+            "student_code",
+            "correct_code",
+            "复习原因",
+            "连续通过",
+            "下次复习",
+        ],
+    )
+
+
+def render_targeted_review_section(schedule: list[dict], owner_code: str) -> None:
+    mastery = build_mastery_summary(schedule)
+    selectable = [item for item in mastery if item["eligible_count"] > 0]
+    with st.container(border=True):
+        st.html(
+            '<div style="border:1px solid rgba(245,158,11,.38);border-radius:18px;'
+            "padding:20px 22px;background:linear-gradient(135deg,"
+            "rgba(245,158,11,.20),rgba(249,115,22,.10),rgba(251,191,36,.08));"
+            'font-family:system-ui,sans-serif;">'
+            '<div style="font-size:.72rem;letter-spacing:.12em;opacity:.62;'
+            'font-weight:800;">WEAK KNOWLEDGE TRAINING</div>'
+            '<div style="font-size:1.35rem;font-weight:800;margin-top:3px;">'
+            "薄弱知识点专项复习</div>"
+            '<div style="font-size:.84rem;opacity:.72;margin-top:4px;">'
+            "由错题、重做和连续通过数据计算掌握度，主动加练薄弱知识点</div>"
+            "</div>"
+        )
+        if not selectable:
+            st.info("当前没有代码完整的错题可用于专项复习。")
+            return
+
+        weakest = sorted(
+            selectable,
+            key=lambda item: (
+                item["mastery_score"],
+                -item["due_count"],
+                -item["record_count"],
+                item["code"],
+            ),
+        )[0]
+        option_codes = [item["code"] for item in selectable]
+        names = {item["code"]: item["name"] for item in selectable}
+        selected_code = st.selectbox(
+            "选择专项知识点",
+            option_codes,
+            index=option_codes.index(weakest["code"]),
+            format_func=lambda code: f"{code}｜{names[code]}",
+            key=f"targeted_knowledge_{owner_code}",
+        )
+        selected = next(item for item in selectable if item["code"] == selected_code)
+        st.html(
+            '<div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));'
+            'gap:8px;margin:10px 0 12px;font-family:system-ui,sans-serif;">'
+            '<div style="padding:10px;border-radius:10px;background:rgba(245,158,11,.10);">'
+            '<div style="font-size:.72rem;opacity:.64;">掌握度</div>'
+            f'<div style="font-size:1.15rem;font-weight:800;">{selected["mastery_score"]}</div></div>'
+            '<div style="padding:10px;border-radius:10px;background:rgba(245,158,11,.10);">'
+            '<div style="font-size:.72rem;opacity:.64;">掌握状态</div>'
+            f'<div style="font-size:1rem;font-weight:800;">{html.escape(selected["status"])}</div></div>'
+            '<div style="padding:10px;border-radius:10px;background:rgba(245,158,11,.10);">'
+            '<div style="font-size:.72rem;opacity:.64;">可练 / 到期</div>'
+            f'<div style="font-size:1rem;font-weight:800;">{selected["eligible_count"]} / {selected["due_count"]}</div></div>'
+            "</div>"
+        )
+        st.caption(
+            f"共 {selected['record_count']} 条错题，累计重做 {selected['attempt_count']} 次，"
+            f"最高连续通过 {selected['max_streak']} 次。"
+        )
+        if st.button(
+            "开始专项复习",
+            key=f"start_targeted_review_{owner_code}",
+            type="primary",
+            use_container_width=True,
+        ):
+            target_rows = select_targeted_review(
+                schedule,
+                selected_code,
+                limit=3,
+            )
+            target_dataframe = schedule_rows_to_review_dataframe(target_rows)
+            target_queue = build_review_queue(target_dataframe)
+            if not target_queue:
+                st.info("这个知识点目前没有可练习的代码完整错题。")
+            else:
+                state_key = f"targeted_review_{owner_code}"
+                knowledge_name = names[selected_code]
+                st.session_state[state_key] = {
+                    "queue": target_queue,
+                    "index": 0,
+                    "results": [],
+                    "attempts": [],
+                    "current_attempts": 0,
+                    "last_feedback": None,
+                    "persistence_warning": "",
+                    "completed": False,
+                    "just_passed": "",
+                    "title": f"{selected_code}｜{knowledge_name} 专项复习",
+                    "subtitle": "根据掌握度与历史错误优先级安排的专项训练",
+                    "restart_label": "重新选择专项题",
+                    "theme": "amber",
+                }
+                st.rerun()
+
+
+def render_mastery_details_expander(schedule: list[dict]) -> None:
+    mastery = build_mastery_summary(schedule)
+    with st.expander("查看 K01–K15 掌握度明细"):
+        st.dataframe(
+            pd.DataFrame(
+                [
+                    {
+                        "知识点": f"{item['code']}｜{item['name']}",
+                        "错题数": item["record_count"],
+                        "重做次数": item["attempt_count"],
+                        "最高连续通过": item["max_streak"],
+                        "到期可练": item["due_count"],
+                        "掌握度": item["mastery_score"],
+                        "状态": item["status"],
+                    }
+                    for item in mastery
+                ]
+            ),
+            width="stretch",
+            hide_index=True,
+        )
+
+
+def render_review_challenge(
+    review_dataframe,
+    owner_code: str,
+    *,
+    state_key_name: str | None = None,
+    challenge_title: str = "今日复习闯关",
+    challenge_subtitle: str = "根据重做结果和间隔复习计划，一关一关完成原题重做",
+    start_label: str = "开始今日复习闯关",
+    restart_label: str = "重新选择今日复习题",
+    challenge_theme: str = "blue",
+) -> None:
+    state_key = state_key_name or f"review_challenge_{owner_code}"
+    namespace = "daily" if state_key_name is None else state_key_name
     state = st.session_state.get(state_key)
     if state is None:
         with st.container(border=True):
@@ -521,6 +691,9 @@ def render_review_challenge(review_dataframe, owner_code: str) -> None:
                         "results": [],
                         "index": 0,
                         "completed": False,
+                        "title": challenge_title,
+                        "subtitle": challenge_subtitle,
+                        "theme": challenge_theme,
                     }
                 )
             )
@@ -530,9 +703,30 @@ def render_review_challenge(review_dataframe, owner_code: str) -> None:
                     "不会进入闯关，明天会根据重做历史继续安排。"
                 )
                 return
+            preview_items = []
+            for item in eligible:
+                preview_items.append(
+                    '<div style="display:flex;align-items:center;gap:8px;'
+                    "flex-wrap:wrap;padding:7px 10px;margin-top:6px;"
+                    "border-radius:9px;background:rgba(255,255,255,.42);"
+                    'font-family:system-ui,sans-serif;font-size:.82rem;">'
+                    '<span style="font-weight:800;">'
+                    f"{html.escape(str(item.get('display_id') or ''))}</span>"
+                    '<span style="opacity:.68;">'
+                    f"{html.escape(str(item.get('category') or ''))}</span>"
+                    '<span style="opacity:.72;">'
+                    f"{html.escape(str(item.get('review_reason') or '今日到期'))}"
+                    f" · 连续通过 {int(item.get('streak') or 0)} 次</span>"
+                    "</div>"
+                )
+            st.html(
+                '<div style="margin:2px 0 12px;">'
+                + "".join(preview_items)
+                + "</div>"
+            )
             if st.button(
-                "开始今日复习闯关",
-                key=f"start_review_challenge_{owner_code}",
+                start_label,
+                key=f"start_{namespace}_{owner_code}",
                 type="primary",
                 use_container_width=True,
             ):
@@ -546,6 +740,10 @@ def render_review_challenge(review_dataframe, owner_code: str) -> None:
                     "persistence_warning": "",
                     "completed": False,
                     "just_passed": "",
+                    "title": challenge_title,
+                    "subtitle": challenge_subtitle,
+                    "restart_label": restart_label,
+                    "theme": challenge_theme,
                 }
                 st.rerun()
         return
@@ -558,7 +756,7 @@ def render_review_challenge(review_dataframe, owner_code: str) -> None:
 
     if state.get("completed"):
         summary = summarize_challenge(state)
-        st.success("本轮今日复习闯关完成。")
+        st.success(f"本轮{state.get('title') or challenge_title}完成。")
         summary1, summary2, summary3 = st.columns(3)
         summary1.metric("完成题目", f"{summary['completed']}/{summary['total']}")
         summary2.metric("首轮通过", f"{summary['first_try_correct']}/{summary['completed']}")
@@ -572,12 +770,12 @@ def render_review_challenge(review_dataframe, owner_code: str) -> None:
             st.write("- " + label)
         action1, action2 = st.columns(2)
         if action1.button(
-            "重新选择今日复习题",
-            key=f"restart_review_challenge_{owner_code}",
+            str(state.get("restart_label") or restart_label),
+            key=f"restart_{namespace}_{owner_code}",
         ):
             del st.session_state[state_key]
             st.rerun()
-        if action2.button("结束本轮", key=f"close_review_challenge_{owner_code}"):
+        if action2.button("结束本轮", key=f"close_{namespace}_{owner_code}"):
             del st.session_state[state_key]
             st.rerun()
         return
@@ -643,10 +841,10 @@ def render_review_challenge(review_dataframe, owner_code: str) -> None:
     attempt_number = int(state.get("current_attempts") or 0)
     safe_uuid = str(item.get("uuid") or "record")
     form_key = (
-        f"review_challenge_form_{owner_code}_{safe_uuid}_{index}_{attempt_number}"
+        f"{namespace}_form_{owner_code}_{safe_uuid}_{index}_{attempt_number}"
     )
     code_key = (
-        f"review_challenge_code_{owner_code}_{safe_uuid}_{index}_{attempt_number}"
+        f"{namespace}_code_{owner_code}_{safe_uuid}_{index}_{attempt_number}"
     )
     with st.form(form_key):
         redo_code = st.text_area(
@@ -660,7 +858,7 @@ def render_review_challenge(review_dataframe, owner_code: str) -> None:
             type="primary",
         )
 
-    if st.button("退出本轮", key=f"exit_review_challenge_{owner_code}"):
+    if st.button("退出本轮", key=f"exit_{namespace}_{owner_code}"):
         del st.session_state[state_key]
         st.rerun()
 
@@ -1336,60 +1534,23 @@ with tab_records:
         limit=3,
         eligible_only=True,
     )
-    review_records = []
-    for row in daily_review_rows:
-        overdue_days = int(row.get("overdue_days") or 0)
-        review_records.append(
-            {
-                "数据库ID": row.get("uuid", ""),
-                "显示编号": row.get("display_id", ""),
-                "它判的类别": row.get("category", ""),
-                "知识点": row.get("knowledge", ""),
-                "problem_text": row.get("problem_text", ""),
-                "student_code": row.get("student_code", ""),
-                "correct_code": row.get("correct_code", ""),
-                "复习原因": row.get("review_reason", ""),
-                "连续通过": int(row.get("streak") or 0),
-                "下次复习": f"已逾期 {overdue_days} 天"
-                if overdue_days > 0
-                else "今天",
-            }
-        )
-    review_columns = [
-        "数据库ID",
-        "显示编号",
-        "它判的类别",
-        "知识点",
-        "problem_text",
-        "student_code",
-        "correct_code",
-        "复习原因",
-        "连续通过",
-        "下次复习",
-    ]
-    review = pd.DataFrame(review_records, columns=review_columns)
+    review = schedule_rows_to_review_dataframe(daily_review_rows)
     challenge_state_key = f"review_challenge_{learner_code}"
+    targeted_state_key = f"targeted_review_{learner_code}"
     if challenge_state_key in st.session_state:
         render_review_challenge(review, learner_code)
+    elif targeted_state_key in st.session_state:
+        render_review_challenge(
+            review,
+            learner_code,
+            state_key_name=targeted_state_key,
+        )
     else:
-        st.subheader("今日复习")
-        if review.empty:
-            st.info("今天没有到期复习题。")
-        else:
-            st.dataframe(
-                review[
-                    [
-                        "显示编号",
-                        "它判的类别",
-                        "知识点",
-                        "复习原因",
-                        "连续通过",
-                        "下次复习",
-                    ]
-                ],
-                width="stretch",
-                hide_index=True,
-            )
+        daily_card, targeted_card = st.columns([1.05, 1])
+        with daily_card:
+            render_review_challenge(review, learner_code)
+        with targeted_card:
+            render_targeted_review_section(schedule, learner_code)
         missing_code_rows = [
             row
             for row in schedule
@@ -1433,7 +1594,7 @@ with tab_records:
                         width="stretch",
                         hide_index=True,
                     )
-        render_review_challenge(review, learner_code)
+        render_mastery_details_expander(schedule)
 
         search_query = st.text_input(
             "搜索错题",

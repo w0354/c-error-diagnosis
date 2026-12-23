@@ -58,6 +58,23 @@ def build_challenge_header_html(state: dict[str, Any]) -> str:
     completed = bool(state.get("completed"))
     completed_count = len(results)
     total = len(queue)
+    theme = str(state.get("theme") or "blue")
+    if theme == "amber":
+        outer_border = "rgba(245,158,11,.38)"
+        outer_background = (
+            "linear-gradient(135deg,"
+            "rgba(245,158,11,.20),rgba(249,115,22,.10),rgba(251,191,36,.08))"
+        )
+        current_background = "rgba(245,158,11,.20)"
+        current_border = "#f59e0b"
+    else:
+        outer_border = "rgba(99,102,241,.28)"
+        outer_background = (
+            "linear-gradient(135deg,"
+            "rgba(37,99,235,.14),rgba(124,58,237,.10),rgba(20,184,166,.10))"
+        )
+        current_background = "rgba(59,130,246,.16)"
+        current_border = "#3b82f6"
 
     stage_blocks = []
     for position, item in enumerate(queue):
@@ -68,8 +85,8 @@ def build_challenge_header_html(state: dict[str, Any]) -> str:
             status = "已通关"
             opacity = "1"
         elif position == index and not completed:
-            background = "rgba(59,130,246,.16)"
-            border = "#3b82f6"
+            background = current_background
+            border = current_border
             icon = str(position + 1)
             status = "当前关"
             opacity = "1"
@@ -94,22 +111,26 @@ def build_challenge_header_html(state: dict[str, Any]) -> str:
             "</div>"
         )
 
+    base_title = str(state.get("title") or "今日复习闯关")
+    base_subtitle = str(
+        state.get("subtitle")
+        or "根据重做结果和间隔复习计划，一关一关完成原题重做"
+    )
     if completed:
-        title = "今日复习闯关 · 本轮完成"
+        title = f"{base_title} · 本轮完成"
         subtitle = "本轮通关记录已保存到错题库与重做历史"
         progress_text = f"已完成 {completed_count} / {total}"
     elif total == 0:
-        title = "今日复习闯关"
+        title = base_title
         subtitle = "今天没有到期的可练习题目，明天会根据重做历史继续安排"
         progress_text = "今日无到期题"
     else:
-        title = "今日复习闯关"
-        subtitle = "根据重做结果和间隔复习计划，一关一关完成原题重做"
+        title = base_title
+        subtitle = base_subtitle
         progress_text = f"今日重点 {total} 题"
     return (
-        '<div style="border:1px solid rgba(99,102,241,.28);border-radius:18px;'
-        "padding:20px 22px;background:linear-gradient(135deg,"
-        "rgba(37,99,235,.14),rgba(124,58,237,.10),rgba(20,184,166,.10));"
+        f'<div style="border:1px solid {outer_border};border-radius:18px;'
+        f"padding:20px 22px;background:{outer_background};"
         "box-shadow:0 10px 28px rgba(30,64,175,.08);"
         'font-family:system-ui,sans-serif;">'
         '<div style="display:flex;align-items:flex-start;justify-content:'
