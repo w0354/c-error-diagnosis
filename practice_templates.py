@@ -8,6 +8,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from compiler_tool import find_compiler
+from runtime_tool import run_c
 
 
 @dataclass(frozen=True)
@@ -773,6 +774,15 @@ def _run_process(command: list[str], *, timeout: int = 10) -> subprocess.Complet
     )
 
 
+def _runtime_run_label(result: dict) -> str:
+    status = str((result.get("run") or {}).get("status") or "")
+    return {
+        "运行正常": "正常",
+        "运行异常": "异常退出",
+        "运行超时": "超时",
+    }.get(status, "未运行")
+
+
 def validate_template(template: PracticeTemplate) -> dict:
     compiler = find_compiler()
     if not compiler:
@@ -844,7 +854,53 @@ def validate_template(template: PracticeTemplate) -> dict:
                 issues.append("错误代码没有触发严格编译警告")
             if correct_compile.returncode != 0:
                 issues.append("正确代码未通过严格编译")
-        elif template.validation_mode in {"compile_error", "runtime_wrong", "runtime_error"}:
+        elif template.validation_mode in {"runtime_wrong", "runtime_error"}:
+            correct_runtime = run_c(
+                template.correct_code,
+                input_text=template.input_text,
+                expected_output=template.expected_correct_output or None,
+            )
+            wrong_runtime = run_c(
+                template.wrong_code,
+                input_text=template.input_text,
+                expected_output=template.expected_correct_output or None,
+            )
+            result["runtime_correct"] = correct_runtime
+            result["runtime_wrong"] = wrong_runtime
+            result["correct_compile"] = (
+                "通过"
+                if correct_runtime["compile"]["success"]
+                else "失败"
+            )
+            result["wrong_compile"] = (
+                "通过" if wrong_runtime["compile"]["success"] else "失败"
+            )
+            result["correct_run"] = _runtime_run_label(correct_runtime)
+            result["wrong_run"] = _runtime_run_label(wrong_runtime)
+            result["correct_output"] = str(
+                correct_runtime["run"].get("stdout") or ""
+            )
+            result["wrong_output"] = str(
+                wrong_runtime["run"].get("stdout") or ""
+            )
+            if not correct_runtime["compile"]["success"]:
+                issues.append("正确代码未通过编译")
+            elif (
+                correct_runtime["run"].get("status") != "运行正常"
+                or correct_runtime["output_check"].get("matched") is not True
+            ):
+                issues.append("正确代码运行输出不符合预期")
+            if not wrong_runtime["compile"]["success"]:
+                issues.append("运行类错误代码不应产生编译错误")
+            elif template.validation_mode == "runtime_wrong":
+                if not (
+                    wrong_runtime["run"].get("status") == "运行正常"
+                    and wrong_runtime["output_check"].get("matched") is False
+                ):
+                    issues.append("错误代码没有产生与正确代码不同的结果")
+            elif wrong_runtime["run"].get("status") != "运行异常":
+                issues.append("除零模板没有产生运行异常")
+        elif template.validation_mode == "compile_error":
             wrong_compile = _run_process(
                 [
                     compiler,

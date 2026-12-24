@@ -4,6 +4,7 @@ import re
 import difflib
 
 from compiler_tool import check_c
+from runtime_tool import run_c
 from compiler_classifier import classify_compiler_errors
 from diagnose import diagnose, diagnose_practice, verify_practice_category
 from practice_templates import (
@@ -679,6 +680,79 @@ def _summarize_attempt_changes(
     return changes
 
 
+def _verify_generated_runtime(
+    parsed: dict,
+    selected_template,
+    model_category: str,
+) -> dict:
+    """Run generated correct programs after the existing GCC quality gate."""
+    if _base_category(model_category) in SPECIAL_CATS:
+        return {
+            "applicable": False,
+            "reason": "该结果不生成普通代码，未执行运行级验证。",
+            "items": [],
+        }
+    template_input = (
+        str(selected_template.input_text or "")
+        if selected_template is not None
+        else ""
+    )
+    template_expected = (
+        str(selected_template.expected_correct_output or "").strip()
+        if selected_template is not None
+        else ""
+    )
+    items = []
+    plans = [
+        ("正确代码", "原题正确代码", None, None),
+        (
+            "同类题正确代码",
+            "同类题正确代码",
+            template_input,
+            template_expected if template_expected else None,
+        ),
+    ]
+    for field, label, input_text, expected_output in plans:
+        code = str(parsed.get(field) or "").strip()
+        if not code:
+            continue
+        try:
+            runtime_result = run_c(
+                code,
+                input_text=input_text or "",
+                expected_output=expected_output,
+            )
+        except Exception as exc:
+            runtime_result = {
+                "available": False,
+                "compile": {"status": "运行验证异常"},
+                "run": {"status": "未运行"},
+                "output_check": {
+                    "applicable": expected_output is not None,
+                    "status": "运行验证异常",
+                    "matched": None,
+                },
+                "error": str(exc),
+            }
+        items.append(
+            {
+                "field": field,
+                "label": label,
+                "input_text": input_text or "",
+                "expected_output": expected_output,
+                "result": runtime_result,
+            }
+        )
+    return {
+        "applicable": bool(items),
+        "reason": (
+            "只对有已知输入和预期输出的同类题模板做输出比对；"
+            "原题没有预期输出时只做稳定性检查。"
+        ),
+        "items": items,
+    }
+
+
 def diagnose_with_agent(
     code: str,
     compiler_error: str,
@@ -847,6 +921,19 @@ def diagnose_with_agent(
             repair_strategy,
         )
 
+    runtime_verification = (
+        _verify_generated_runtime(
+            parsed,
+            selected_template,
+            str(parsed.get("错因类别") or ""),
+        )
+        if valid
+        else {
+            "applicable": False,
+            "reason": "诊断未通过，未执行运行级验证。",
+            "items": [],
+        }
+    )
     return {
         "raw_text": raw_text,
         "valid": valid,
@@ -871,4 +958,5 @@ def diagnose_with_agent(
         "memory_review_hint": _memory_review_hint(
             memory_text, parsed, memory_count
         ),
+        "runtime_verification": runtime_verification,
     }

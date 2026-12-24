@@ -16,6 +16,7 @@ HERE = Path(__file__).resolve().parent
 _MODULE_DIGEST_STATE = "_c_diagnosis_module_digests"
 _LOCAL_MODULE_ORDER = (
     "compiler_tool",
+    "runtime_tool",
     "compiler_classifier",
     "validator",
     "supabase_store",
@@ -104,6 +105,7 @@ from review_challenge import (
     build_review_queue,
     summarize_challenge,
 )
+from runtime_tool import run_runtime_demo_sample, runtime_summary_lines
 from review_scheduler import build_review_schedule, select_daily_review
 from supabase_store import (
     SupabaseError,
@@ -185,6 +187,11 @@ def cached_template_validation(template_id: str) -> dict:
     if template is None:
         return {"ok": False, "issues": ["模板不存在"]}
     return validate_template(template)
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def cached_runtime_demo_sample() -> dict:
+    return run_runtime_demo_sample()
 
 
 def load_rows(owner_code: str = "owner") -> pd.DataFrame:
@@ -2118,7 +2125,7 @@ def render_agent_status() -> None:
         return
     st.caption(
         "智能体执行链路：编译器预检 → 规则初判 → 完整诊断 → "
-        "校验与修复 → 生成代码复检 → 保存与复习调度"
+        "校验与修复 → 生成代码复检 → 受控运行验证 → 保存与复习调度"
     )
     compiler_label = {
         "失败": "发现编译错误",
@@ -2357,7 +2364,44 @@ def render_agent_status() -> None:
             else:
                 st.write("- 同类题来源：模型生成；已通过本次代码编译质检。")
 
-        st.markdown("**8｜保存与复习调度**")
+        runtime_verification = status.get("runtime_verification") or {}
+        st.markdown("**8｜受控运行验证**")
+        if runtime_verification.get("applicable"):
+            if runtime_verification.get("reason"):
+                st.caption(str(runtime_verification["reason"]))
+            for item in runtime_verification.get("items") or []:
+                runtime_result = item.get("result") or {}
+                summary = "；".join(runtime_summary_lines(runtime_result))
+                if summary:
+                    st.write(f"- {item.get('label', '')}：{summary}")
+                expected_output = item.get("expected_output")
+                if expected_output is not None:
+                    st.caption("预期输出：")
+                    st.code(str(expected_output)[:200], language="text")
+                stdout = str(
+                    (runtime_result.get("run") or {}).get("stdout") or ""
+                )
+                if stdout:
+                    st.caption("实际输出（最多显示前 300 字符）：")
+                    st.code(stdout[:300], language="text")
+                compile_errors = (
+                    (runtime_result.get("compile") or {}).get("errors") or []
+                )
+                if compile_errors:
+                    st.caption(
+                        "编译信息：" + " | ".join(
+                            str(error) for error in compile_errors[:2]
+                        )[:300]
+                    )
+        else:
+            st.write(
+                str(
+                    runtime_verification.get("reason")
+                    or "本次未执行运行级验证。"
+                )
+            )
+
+        st.markdown("**9｜保存与复习调度**")
         if saved_id:
             st.write(f"保存：已写入 Supabase（记录编号 {saved_id}）。")
             st.write(
@@ -2603,6 +2647,10 @@ with tab_diagnose:
                         "memory_review_hint": agent_result.get(
                             "memory_review_hint", ""
                         ),
+                        "runtime_verification": agent_result.get(
+                            "runtime_verification"
+                        )
+                        or {},
                         "model_status": (
                             f"已完成（第 {attempts_used} 次通过）"
                             if attempts_used > 1
@@ -2968,6 +3016,98 @@ with tab_templates:
                 st.write(f"错误代码运行：{validation.get('wrong_run') or '未运行'}")
                 st.write(f"错误代码输出：{validation.get('wrong_output') or '无'}")
                 st.write(f"正确代码输出：{validation.get('correct_output') or '无'}")
+                if validation.get("runtime_correct"):
+                    st.caption(
+                        "正确代码运行级验证："
+                        + "；".join(
+                            runtime_summary_lines(validation["runtime_correct"])
+                        )
+                    )
+                if validation.get("runtime_wrong"):
+                    st.caption(
+                        "错误代码运行级验证："
+                        + "；".join(
+                            runtime_summary_lines(validation["runtime_wrong"])
+                        )
+                    )
+
+    with st.expander("运行级验证演示样本（输出比对）"):
+        output_templates = [
+            template
+            for template in TEMPLATES
+            if template.expected_correct_output
+            and template.validation_mode in {"runtime_wrong", "runtime_error"}
+        ]
+        input_templates = [
+            template
+            for template in output_templates
+            if str(template.input_text or "").strip()
+        ]
+        st.caption(
+            f"模板库有 {len(output_templates)} 个带预期输出的运行类模板，"
+            f"其中非空 input_text 的模板有 {len(input_templates)} 个。"
+            "LOGIC01 没有 stdin 输入（input_text 为空），但带预期输出 "
+            "3，可以验证输出比对；另附一条独立样本验证真实 input_text。"
+            "没有预期输出的模板仍只做稳定性检查。"
+        )
+        if st.button("运行输出比对演示", key="run_runtime_demo_sample_button"):
+            logic_validation = cached_template_validation("LOGIC01")
+            logic_correct = logic_validation.get("runtime_correct") or {}
+            logic_wrong = logic_validation.get("runtime_wrong") or {}
+            st.markdown("**样本 1：模板库 LOGIC01（无 stdin 输入，预期输出 3）**")
+            if logic_correct:
+                st.write(
+                    "正确代码："
+                    + "；".join(runtime_summary_lines(logic_correct))
+                )
+                st.caption("正确代码实际输出：")
+                st.code(
+                    str((logic_correct.get("run") or {}).get("stdout") or ""),
+                    language="text",
+                )
+            if logic_wrong:
+                st.write(
+                    "错误代码："
+                    + "；".join(runtime_summary_lines(logic_wrong))
+                )
+                st.caption("错误代码实际输出：")
+                st.code(
+                    str((logic_wrong.get("run") or {}).get("stdout") or ""),
+                    language="text",
+                )
+
+            demo = cached_runtime_demo_sample()
+            sample = demo.get("sample") or {}
+            demo_correct = demo.get("correct") or {}
+            demo_wrong = demo.get("wrong") or {}
+            st.markdown("**样本 2：独立输入输出样本（真实 input_text）**")
+            st.write(
+                "输入：`"
+                + str(sample.get("input_text") or "").strip()
+                + "`　预期输出：`"
+                + str(sample.get("expected_output") or "")
+                + "`"
+            )
+            if demo_correct:
+                st.write(
+                    "正确代码："
+                    + "；".join(runtime_summary_lines(demo_correct))
+                )
+                st.caption("正确代码实际输出：")
+                st.code(
+                    str((demo_correct.get("run") or {}).get("stdout") or ""),
+                    language="text",
+                )
+            if demo_wrong:
+                st.write(
+                    "错误代码："
+                    + "；".join(runtime_summary_lines(demo_wrong))
+                )
+                st.caption("错误代码实际输出：")
+                st.code(
+                    str((demo_wrong.get("run") or {}).get("stdout") or ""),
+                    language="text",
+                )
 
 with tab_quality:
     quality_data = normalize_dataframe(load_rows(learner_code))
